@@ -10,6 +10,8 @@
 #include "Renderer/Modern/BufferManager.h"
 #include "Renderer/Modern/TextureManager.h"
 #include <vector>
+#include <map>
+#include <tuple>
 #include <string>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -55,8 +57,7 @@ bool ModelRenderer::BuildFromBMD(BMD* bmd)
 		return false;
 
 	std::string key = bmd->FileName;
-	auto& meshes = m_ModelMeshes[key];
-	meshes.resize(bmd->NumMeshs);
+	std::vector<MeshGL> meshes(bmd->NumMeshs);
 
 	for (int i = 0; i < bmd->NumMeshs; ++i)
 	{
@@ -66,83 +67,75 @@ bool ModelRenderer::BuildFromBMD(BMD* bmd)
 		}
 	}
 
+	m_ModelMeshes[key] = std::move(meshes);
 	return true;
 }
 
 bool ModelRenderer::BuildMeshGL(BMD* bmd, int meshIndex, MeshGL& outMesh)
 {
-	Mesh_t* mesh = &bmd->Meshs[meshIndex];
-	if (!mesh || mesh->NumVertices <= 0 || mesh->NumTriangles <= 0)
+	const Mesh_t& mesh = bmd->Meshs[meshIndex];
+	if (!mesh.Vertices || !mesh.Triangles || mesh.NumVertices <= 0 || mesh.NumTriangles <= 0)
 		return false;
 
 	std::vector<VertexSkinned> vertices;
-	vertices.resize(mesh->NumVertices);
-
-	for (int v = 0; v < mesh->NumVertices; ++v)
-	{
-		VertexSkinned& dst = vertices[v];
-		Vertex_t* srcV = &mesh->Vertices[v];
-		Normal_t* srcN = (v < mesh->NumNormals) ? &mesh->Normals[v] : nullptr;
-		TexCoord_t* srcT = (v < mesh->NumTexCoords) ? &mesh->TexCoords[v] : nullptr;
-
-		dst.position[0] = srcV->Position[0];
-		dst.position[1] = srcV->Position[1];
-		dst.position[2] = srcV->Position[2];
-
-		if (srcN)
-		{
-			dst.normal[0] = srcN->Normal[0];
-			dst.normal[1] = srcN->Normal[1];
-			dst.normal[2] = srcN->Normal[2];
-		}
-		else
-		{
-			dst.normal[0] = 0.0f; dst.normal[1] = 1.0f; dst.normal[2] = 0.0f;
-		}
-
-		if (srcT)
-		{
-			dst.texCoord[0] = srcT->TexCoordU;
-			dst.texCoord[1] = srcT->TexCoordV;
-		}
-		else
-		{
-			dst.texCoord[0] = 0.0f; dst.texCoord[1] = 0.0f;
-		}
-
-		dst.boneWeights[0] = 1.0f; dst.boneWeights[1] = 0.0f; dst.boneWeights[2] = 0.0f; dst.boneWeights[3] = 0.0f;
-		dst.boneIndices[0] = srcV->Node;
-		dst.boneIndices[1] = 0;
-		dst.boneIndices[2] = 0;
-		dst.boneIndices[3] = 0;
-	}
-
 	std::vector<unsigned short> indices;
-	indices.reserve(mesh->NumTriangles * 3);
+	std::map<std::tuple<int, int, int>, unsigned short> cornerIndices;
+	indices.reserve(mesh.NumTriangles * 3);
 
-	for (int t = 0; t < mesh->NumTriangles; ++t)
+	for (int t = 0; t < mesh.NumTriangles; ++t)
 	{
-		Triangle_t* tri = &mesh->Triangles[t];
-		if (tri->Polygon == 3)
+		const Triangle_t& polygon = mesh.Triangles[t];
+		if (polygon.Polygon != 3 && polygon.Polygon != 4)
+			return false;
+
+		unsigned short corners[4];
+		for (int c = 0; c < polygon.Polygon; ++c)
 		{
-			indices.push_back(tri->VertexIndex[0]);
-			indices.push_back(tri->VertexIndex[1]);
-			indices.push_back(tri->VertexIndex[2]);
+			const int v = polygon.VertexIndex[c];
+			const int n = mesh.Normals ? polygon.NormalIndex[c] : -1;
+			const int uv = mesh.TexCoords ? polygon.TexCoordIndex[c] : -1;
+			if (v < 0 || v >= mesh.NumVertices ||
+				(mesh.Normals && (n < 0 || n >= mesh.NumNormals)) ||
+				(mesh.TexCoords && (uv < 0 || uv >= mesh.NumTexCoords)))
+				return false;
+
+			const auto key = std::make_tuple(v, n, uv);
+			const auto existing = cornerIndices.find(key);
+			if (existing != cornerIndices.end())
+			{
+				corners[c] = existing->second;
+				continue;
+			}
+
+			if (vertices.size() >= 65536u)
+				return false;
+
+			VertexSkinned vertex{};
+			const Vertex_t& position = mesh.Vertices[v];
+			VectorCopy(position.Position, vertex.position);
+			vertex.normal[1] = 1.0f;
+			if (n >= 0)
+				VectorCopy(mesh.Normals[n].Normal, vertex.normal);
+			if (uv >= 0)
+			{
+				vertex.texCoord[0] = mesh.TexCoords[uv].TexCoordU;
+				vertex.texCoord[1] = mesh.TexCoords[uv].TexCoordV;
+			}
+			vertex.boneWeights[0] = 1.0f;
+			vertex.boneIndices[0] = position.Node;
+			corners[c] = static_cast<unsigned short>(vertices.size());
+			cornerIndices.emplace(key, corners[c]);
+			vertices.push_back(vertex);
 		}
-		else if (tri->Polygon == 4)
-		{
-			indices.push_back(tri->VertexIndex[0]);
-			indices.push_back(tri->VertexIndex[1]);
-			indices.push_back(tri->VertexIndex[2]);
-			indices.push_back(tri->VertexIndex[0]);
-			indices.push_back(tri->VertexIndex[2]);
-			indices.push_back(tri->VertexIndex[3]);
-		}
+
+		indices.insert(indices.end(), corners, corners + 3);
+		if (polygon.Polygon == 4)
+			indices.insert(indices.end(), { corners[0], corners[2], corners[3] });
 	}
 
 	outMesh.indexCount = (int)indices.size();
-	outMesh.textureIndex = mesh->Texture;
-	outMesh.hasTexture = (mesh->Texture >= 0);
+	outMesh.textureIndex = mesh.Texture;
+	outMesh.hasTexture = (mesh.Texture >= 0);
 
 	if (!outMesh.vao.Create()) return false;
 	outMesh.vao.Bind();

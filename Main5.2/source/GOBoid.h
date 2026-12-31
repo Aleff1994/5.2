@@ -38,6 +38,9 @@ bool CreateBugSub(int Type, vec3_t Position, OBJECT* Owner, OBJECT* o, int SubTy
 bool MoveBug(OBJECT* o, bool bForceRender = false);
 bool RenderBug(OBJECT* o, bool bForceRender = false);
 void RenderDarkHorseSkill(OBJECT* o, BMD* b);
+void RenderDarkHorseGround();
+void BlastGroundContact(const float* position);
+bool DarkHorsePushVisual(const CHARACTER* victim);
 void RenderSkillEarthQuake(CHARACTER* c, OBJECT* o, BMD* b, int iMaxSkill = 30);
 
 

@@ -99,18 +99,13 @@ bool CPartyManager::IsPartyMember(int index)
 
 bool CPartyManager::IsPartyMemberChar(CHARACTER* pCharacter)
 {
-	if (pCharacter)
+	if (!pCharacter || !pCharacter->ID[0])
+		return false;
+
+	for (int i = 0; i < PartyNumber; ++i)
 	{
-		for (int i = 0; i < PartyNumber; ++i)
-		{
-			PARTY_t* p = &Party[i];
-
-			int length = max(1, strlen(pCharacter->ID));
-
-			if (!strncmp(p->Name, pCharacter->ID, length))
-				return true;
-		}
+		if (strcmp(Party[i].Name, pCharacter->ID) == 0)
+			return true;
 	}
-
 	return false;
 }

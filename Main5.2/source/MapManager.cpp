@@ -2,6 +2,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "ParticleAllocationBurst.h"
 #include "MapManager.h"
 #include "CameraMove.h"
 #include "CDirection.h"
@@ -903,6 +904,8 @@ void CMapManager::Load() // OK
 	}
 	break;
 	case WD_55LOGINSCENE:
+		if (gmProtect->LookAndFeel == 2)
+			LoadBitmap("Logo\\MU-logo.tga", BITMAP_LOG_IN + 16, GL_LINEAR, GL_CLAMP_TO_EDGE, false);
 		LoadBitmap("Object9\\sand01.jpg", BITMAP_CHROME + 2, GL_LINEAR, GL_REPEAT);
 		LoadBitmap("Object9\\sand02.jpg", BITMAP_CHROME + 3, GL_LINEAR, GL_REPEAT);
 		LoadBitmap("Effect\\FireSnuff.jpg", BITMAP_FIRE_SNUFF, GL_LINEAR, GL_CLAMP_TO_EDGE);
@@ -1336,7 +1339,7 @@ bool CMapManager::LoadWorld(int Map)
 	this->DeleteObjects();
 
 	DeleteNpcs();
-	DeleteMonsters();
+	DeleteMonsters(true);
 
 	if (SceneFlag != CHARACTER_SCENE)
 	{
@@ -1538,11 +1541,17 @@ bool CMapManager::OpenFileTile(const char* WorldName)
 {
 	char FileName[128];
 
-	sprintf(FileName, "%s\\TileGrass01.jpg", WorldName);
-	LoadBitmap(FileName, BITMAP_MAPTILE, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
+	if (this->currentMap != WD_2DEVIAS || !LoadBitmap("World3\\DeviasPowder.jpg", BITMAP_MAPTILE, GL_LINEAR_MIPMAP_LINEAR, GL_REPEAT, false))
+	{
+		sprintf(FileName, "%s\\TileGrass01.jpg", WorldName);
+		LoadBitmap(FileName, BITMAP_MAPTILE, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
+	}
 
-	sprintf(FileName, "%s\\TileGrass02.jpg", WorldName);
-	LoadBitmap(FileName, BITMAP_MAPTILE + 1, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
+	if (this->currentMap != WD_2DEVIAS || !LoadBitmap("World3\\DeviasPacked.jpg", BITMAP_MAPTILE + 1, GL_LINEAR_MIPMAP_LINEAR, GL_REPEAT, false))
+	{
+		sprintf(FileName, "%s\\TileGrass02.jpg", WorldName);
+		LoadBitmap(FileName, BITMAP_MAPTILE + 1, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
+	}
 
 	if (this->currentMap == WD_51HOME_6TH_CHAR || currentMap == WD_77NEW_LOGIN_SCENE || currentMap == WD_78NEW_CHARACTER_SCENE)
 	{
@@ -1610,8 +1619,11 @@ bool CMapManager::OpenFileTile(const char* WorldName)
 	sprintf(FileName, "%s\\TileWood01.jpg", WorldName);
 	LoadBitmap(FileName, BITMAP_MAPTILE + 6, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
 
-	sprintf(FileName, "%s\\TileRock01.jpg", WorldName);
-	LoadBitmap(FileName, BITMAP_MAPTILE + 7, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
+	if (this->currentMap != WD_2DEVIAS || !LoadBitmap("World3\\DeviasFrost.jpg", BITMAP_MAPTILE + 7, GL_LINEAR_MIPMAP_LINEAR, GL_REPEAT, false))
+	{
+		sprintf(FileName, "%s\\TileRock01.jpg", WorldName);
+		LoadBitmap(FileName, BITMAP_MAPTILE + 7, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
+	}
 
 	sprintf(FileName, "%s\\TileRock02.jpg", WorldName);
 	LoadBitmap(FileName, BITMAP_MAPTILE + 8, GL_NEAREST_MIPMAP_NEAREST, GL_REPEAT, false);
@@ -1803,8 +1815,7 @@ void CMapManager::DeleteObjects()
 		DeleteBitmap(i);
 	}
 
-	for (int i = 0; i < MAX_SPRITES; i++)
-		Sprites[i].Live = false;
+	ClearSprites();
 	for (int i = 0; i < MAX_BOIDS; i++)
 		Boids[i].Live = false;
 	for (int i = 0; i < MAX_FISHS; i++)
@@ -1813,6 +1824,7 @@ void CMapManager::DeleteObjects()
 		Leaves[i].Live = false;
 	for (int i = 0; i < MAX_PARTICLES; i++)
 		Particles[i].Live = false;
+	ParticleAllocationBurst::Invalidate();
 	for (int i = 0; i < MAX_POINTS; i++)
 		Points[i].Live = false;
 	for (int i = 0; i < MAX_JOINTS; i++)

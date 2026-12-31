@@ -1,12 +1,69 @@
 #include "stdafx.h"
+#include "ClientFrameRate.h"
+#include "WorldVisualClock.h"
 #include "SkillManager.h"
 #include "ZzzOpenglUtil.h"
 #include "steady_clock.h"
+#include "FrameCostProfile.h"
+#include "../../Utilities/AnimationFrameStep.h"
 #include "wsclientinline.h"
 #include "Time/Timer.h"
+#include "MapManager.h"
+#include <algorithm>
+#include <cstdio>
 
 namespace
 {
+	int framePacingLimit = 60;
+
+	bool IsAnotherGameClient(DWORD processId)
+	{
+		static DWORD lastProcess = 0;
+		static bool lastResult = false;
+		if (processId == lastProcess)
+			return lastResult;
+
+		lastProcess = processId;
+		lastResult = false;
+		HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+		if (!process)
+			return false;
+
+		wchar_t currentPath[MAX_PATH] = {};
+		wchar_t otherPath[MAX_PATH] = {};
+		DWORD otherLength = MAX_PATH;
+		const DWORD currentLength = GetModuleFileNameW(nullptr, currentPath, MAX_PATH);
+		if (currentLength && currentLength < MAX_PATH &&
+			QueryFullProcessImageNameW(process, 0, otherPath, &otherLength))
+			lastResult = _wcsicmp(currentPath, otherPath) == 0;
+		CloseHandle(process);
+		return lastResult;
+	}
+
+	int ChooseFramePacingLimit(int foregroundLimit)
+	{
+		static const int backgroundLimit = GetPrivateProfileIntA(
+			"Renderer", "BackgroundFrameLimit", 0, ".\\config.ini");
+		static const int otherClientLimit = GetPrivateProfileIntA(
+			"Renderer", "OtherClientFrameLimit", 25, ".\\config.ini");
+
+		if (backgroundLimit <= 0 && otherClientLimit <= 0)
+			return foregroundLimit;
+
+		const HWND foregroundWindow = GetForegroundWindow();
+		DWORD foregroundProcess = 0;
+		if (!foregroundWindow || !GetWindowThreadProcessId(foregroundWindow, &foregroundProcess) ||
+			foregroundProcess == GetCurrentProcessId())
+			return foregroundLimit;
+
+		int limit = foregroundLimit;
+		if (backgroundLimit > 0)
+			limit = (std::min)(limit, (std::max)(15, backgroundLimit));
+		if (otherClientLimit > 0 && IsAnotherGameClient(foregroundProcess))
+			limit = (std::min)(limit, (std::max)(15, otherClientLimit));
+		return limit;
+	}
+
 	HANDLE GetHighResolutionFrameTimer()
 	{
 		typedef HANDLE(WINAPI* CreateWaitableTimerExWProc)(
@@ -56,51 +113,54 @@ namespace
 		return WaitForSingleObject(timer, 50) == WAIT_OBJECT_0;
 	}
 
-	void RecordRuntimeFps(int sampledFps, int targetFps)
+	void RecordFrameDuration(double frameMs, int targetFps)
 	{
-		static int telemetryEnabled = 0;
-		static int sampleCount = 0;
-		static int sampleSum = 0;
-		static int sampleMin = 10000;
-		static int sampleMax = 0;
+		static const bool detailedStats = GetPrivateProfileIntA("Renderer", "Stats", 0, ".\\config.ini") != 0;
+		static const bool enabled = detailedStats ||
+			GetPrivateProfileIntA("Renderer", "FramePacingLog", 0, ".\\config.ini") != 0;
+		if (!enabled)
+			return;
 
-		if (telemetryEnabled == 0 || sampledFps <= 0)
+		static double durations[1200];
+		static unsigned count = 0;
+		static unsigned overBudget = 0;
+		static double elapsedMs = 0.0;
+		static bool wasInGame = false;
+		static int previousTarget = 0;
+		static int previousWorld = -1;
+		if (SceneFlag != MAIN_SCENE || !wasInGame || targetFps != previousTarget || World != previousWorld)
 		{
+			wasInGame = SceneFlag == MAIN_SCENE;
+			previousTarget = targetFps;
+			previousWorld = World;
+			count = overBudget = 0;
+			elapsedMs = 0.0;
 			return;
 		}
-
-		++sampleCount;
-		sampleSum += sampledFps;
-		sampleMin = (std::min)(sampleMin, sampledFps);
-		sampleMax = (std::max)(sampleMax, sampledFps);
-
-		// One append every five seconds is enough for diagnosis and avoids
-		// introducing measurable I/O into the render loop.
-		if (sampleCount < 5)
-		{
+		if (frameMs <= 0.0 || targetFps <= 0)
 			return;
-		}
 
-		char line[192];
-		const int length = sprintf_s(line, sizeof(line),
-			"Time=%lu Scene=%d FPS=%d Avg=%d Min=%d Max=%d Target=%d\r\n",
-			GetTickCount(), SceneFlag, sampledFps, sampleSum / sampleCount,
-			sampleMin, sampleMax, targetFps);
+		if (detailedStats)
+			FrameCostProfile::RecordGap(GetTickCount(), GetCurrentProcessId(), World, frameMs, 1000.0 / targetFps);
+		durations[count++] = frameMs;
+		elapsedMs += frameMs;
+		if (frameMs > 2000.0 / targetFps)
+			++overBudget;
+		if (elapsedMs < 5000.0 && count < sizeof(durations) / sizeof(durations[0]))
+			return;
 
-		HANDLE file = CreateFileA("RendererRuntime.log", FILE_APPEND_DATA,
-			FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
-			FILE_ATTRIBUTE_NORMAL, NULL);
-		if (file != INVALID_HANDLE_VALUE)
+		std::sort(durations, durations + count);
+		FILE* log = std::fopen("FramePacing.log", "a");
+		if (log)
 		{
-			DWORD written = 0;
-			WriteFile(file, line, length, &written, NULL);
-			CloseHandle(file);
+			std::fprintf(log, "Time=%lu PID=%lu World=%d Frames=%u FPS=%.2f Target=%d P50ms=%.2f P95ms=%.2f P99ms=%.2f MaxMs=%.2f OverDoubleBudget=%u\n",
+				GetTickCount(), GetCurrentProcessId(), World, count, 1000.0 * count / elapsedMs, targetFps,
+				durations[(count * 50 + 99) / 100 - 1], durations[(count * 95 + 99) / 100 - 1],
+				durations[(count * 99 + 99) / 100 - 1], durations[count - 1], overBudget);
+			std::fclose(log);
 		}
-
-		sampleCount = 0;
-		sampleSum = 0;
-		sampleMin = 10000;
-		sampleMax = 0;
+		count = overBudget = 0;
+		elapsedMs = 0.0;
 	}
 }
 
@@ -116,7 +176,7 @@ csteady_clock::csteady_clock()
 
 	frame_limit = 1.f;
 	mainthread = std::chrono::high_resolution_clock::now();
-	last_check_time = std::chrono::high_resolution_clock::now();
+	last_check_time = std::chrono::steady_clock::now();
 
 	threadTime = new CTimer();
 
@@ -144,7 +204,7 @@ double csteady_clock::GetDeltAccumulated()
 
 int csteady_clock::GetLimitFps()
 {
-	return gmProtect->ajust_fps_render;
+	return (std::max)(25, (std::min)(240, static_cast<int>(gmProtect->ajust_fps_render)));
 }
 
 int csteady_clock::Getframe_per_second()
@@ -160,18 +220,14 @@ void csteady_clock::normalizefps()
 		return;
 	}
 
-	auto current_time = std::chrono::high_resolution_clock::now();
-
-	double elapsed_time = std::chrono::duration<double>(current_time - last_check_time).count();
-
-	if (elapsed_time >= (0.04))
+	const auto currentTime = std::chrono::steady_clock::now();
+	const auto period = std::chrono::milliseconds(40);
+	const auto elapsed = currentTime - last_check_time;
+	normal_check = elapsed >= period;
+	if (normal_check)
 	{
-		normal_check = true;
-		last_check_time = current_time;
-	}
-	else
-	{
-		normal_check = false;
+		// Keep the fractional interval at 60 FPS, without replaying missed ticks after stalls.
+		last_check_time = currentTime - elapsed % period;
 	}
 }
 
@@ -189,16 +245,17 @@ void csteady_clock::LoadInformationFps()
 		save_time = threadTime->GetTimeElapsed();
 	}
 
-	WorldTime = static_cast<float>(timeGetTime());
+	WorldTime = WorldVisualTimeMs();
 
 	auto current_time = threadTime->GetTimeElapsed();
 	double difTime = (current_time - save_time);
+	RecordFrameDuration(difTime, framePacingLimit);
 
-	DeltaT = (difTime <= 0.0) ? 0.01 : (difTime * 0.001); // it just cant be 0
-
-	fpsNormalizer = std::ceil((1.0 / DeltaT));
-
-	speedNormalizer = (double)min((REFERENCE_FPS / fpsNormalizer), 1.0);
+	// Keep animation, movement and emission probabilities on one bounded step.
+	// A slow frame is never repaid as a burst on the following frame.
+	DeltaT = AnimationFrameStep::Seconds(difTime, GetLimitFps(), REFERENCE_FPS);
+	fpsNormalizer = 1.0 / DeltaT;
+	speedNormalizer = AnimationFrameStep::Scale(DeltaT, REFERENCE_FPS);
 	save_time = current_time;
 	counterframe++;
 
@@ -207,7 +264,6 @@ void csteady_clock::LoadInformationFps()
 	if (finishwating)
 	{
 		FPS = counterframe > this->GetLimitFps() ? this->GetLimitFps() : counterframe;
-		RecordRuntimeFps((int)FPS, this->GetLimitFps());
 		counterframe = 0;
 	}
 
@@ -217,7 +273,9 @@ void csteady_clock::LoadInformationFps()
 		{
 			runtime_send_ping();
 		}
-		gSkillManager.CalcSkillDelay(static_cast<int>(difTime));
+		static ClientFrameRate::SkillElapsed skillTime;
+		const int elapsedMs = skillTime.Consume(difTime);
+		if (elapsedMs > 0) gSkillManager.CalcSkillDelay(elapsedMs);
 	}
 
 	deltaAccumulated += speedNormalizer;
@@ -232,14 +290,17 @@ std::chrono::steady_clock::time_point csteady_clock::GetthreadTime()
 	// full wait and almost no wait instead of pacing every frame uniformly.
 	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 
+	framePacingLimit = ChooseFramePacingLimit(GetLimitFps());
+
 	// Track how long the "outside" portion of the previous frame took (message
 	// pump, network I/O, everything that runs before we get back here). If it's
 	// small and sane, fold it into a smoothed average so thread_sleep can shave
 	// that much off the next sleep instead of oversleeping to compensate.
 	if (frameTimingInitialized)
 	{
-		const double targetFrameTime = 1.0 / static_cast<double>(GetLimitFps());
+		const double targetFrameTime = 1.0 / static_cast<double>(framePacingLimit);
 		const double measuredOutsideTime = std::chrono::duration<double>(now - lastFrameEnd).count();
+		FrameCostProfile::Timing().afterWaitMs = measuredOutsideTime * 1000.0;
 
 		if (measuredOutsideTime >= 0.0 && measuredOutsideTime < (targetFrameTime * 0.5))
 		{
@@ -257,39 +318,58 @@ std::chrono::steady_clock::time_point csteady_clock::GetthreadTime()
 
 uintmax_t csteady_clock::thread_sleep(const std::chrono::steady_clock::time_point thread_tick)
 {
-	const double frameavg = max(0.0, (1.0 / (double)this->GetLimitFps()) - outsideFrameTime);
-	auto current_time = std::chrono::steady_clock::now();
+	using Clock = std::chrono::steady_clock;
+	static Clock::time_point nextFrameStart;
+	static int previousLimit = 0;
+	static int previousScene = -1;
+	static int previousWorld = -1;
+
+	const int limit = framePacingLimit;
+	const auto interval = std::chrono::duration_cast<Clock::duration>(
+		std::chrono::duration<double>(1.0 / limit));
+	const auto outside = std::chrono::duration_cast<Clock::duration>(
+		std::chrono::duration<double>(outsideFrameTime));
+	const auto phaseTolerance = std::chrono::microseconds(750);
+
+	// Carry small wake-up errors into the schedule. Rebase after stalls,
+	// loading and FPS changes so the client never tries to catch up a backlog.
+	if (previousLimit != limit || previousScene != SceneFlag || previousWorld != World ||
+		thread_tick > nextFrameStart + phaseTolerance || thread_tick < nextFrameStart - phaseTolerance)
+		nextFrameStart = thread_tick;
+
+	previousLimit = limit;
+	previousScene = SceneFlag;
+	previousWorld = World;
+	nextFrameStart += interval;
+	const auto deadline = nextFrameStart - outside;
+	auto current_time = Clock::now();
+	const auto waitStart = current_time;
 	double frame_time = std::chrono::duration<double>(current_time - thread_tick).count();
 
-	if (frame_time < frameavg)
+	if (current_time < deadline)
 	{
-		const auto frame_duration = std::chrono::duration<double>(frameavg);
-		const auto deadline = thread_tick +
-			std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_duration);
-
-		// Avoid burning a CPU core for the final 2 ms of every frame.  A Windows
-		// high-resolution waitable timer sleeps until 0.20 ms before the target;
-		// only that very small remainder uses a precision spin.  Older Windows
-		// versions retain the proven 2 ms sleep-plus-spin fallback.
-		const auto precisionWindow = std::chrono::microseconds(200);
-		const auto preciseDeadline = deadline - precisionWindow;
-		if (current_time < preciseDeadline && !WaitForFrameTimer(preciseDeadline))
-		{
-			const auto fallbackWindow = std::chrono::milliseconds(2);
-			const auto fallbackDeadline = deadline - fallbackWindow;
-			if (current_time < fallbackDeadline)
-				std::this_thread::sleep_until(fallbackDeadline);
-		}
-		while ((current_time = std::chrono::steady_clock::now()) < deadline)
-		{
-			YieldProcessor();
-		}
+        // Park for most of the frame. Use a short final guard against timer jitter.
+        const auto wake = deadline - std::chrono::microseconds(limit >= 120 ? 240 : 160);
+        if (current_time < wake && !WaitForFrameTimer(wake))
+        {
+            const auto fallback = deadline - std::chrono::milliseconds(1);
+            if (Clock::now() < fallback) std::this_thread::sleep_until(fallback);
+        }
+        while (Clock::now() < deadline) YieldProcessor();
 		current_time = std::chrono::steady_clock::now();
 		frame_time = std::chrono::duration<double>(current_time - thread_tick).count();
 	}
 
+	auto& timing = FrameCostProfile::Timing();
+	timing.preWaitMs = timing.workEnd >= thread_tick
+		? std::chrono::duration<double, std::milli>(waitStart - timing.workEnd).count() : 0.0;
+	timing.waitMs = std::chrono::duration<double, std::milli>(current_time - waitStart).count();
+	timing.wakeLateMs = waitStart < deadline
+		? (std::max)(0.0, std::chrono::duration<double, std::milli>(current_time - deadline).count()) : 0.0;
+
 	mainthread = current_time;
 	lastFrameEnd = current_time;
+	timing.waitEnd = current_time;
 	frameTimingInitialized = true;
 
 	return static_cast<uintmax_t>(frame_time * 1000);
@@ -438,4 +518,9 @@ int steady_clock_::factor_res(int time)
 		return (rounded_value % time);
 	}
 	return -1;
+}
+
+float ClientFrameRate::DetailRate(float actual)
+{
+    return DetailRate(actual, framePacingLimit);
 }

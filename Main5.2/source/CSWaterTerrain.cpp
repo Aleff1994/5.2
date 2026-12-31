@@ -18,8 +18,11 @@
 #include "GMHellas.h"
 #include "MapManager.h"
 #include "NewUISystem.h"
+#include "WaterWorld.h"
+#include "LorenciaWaterMaterial.h"
 
 extern  float   WorldTime;
+extern float RealRenderFPS;
 extern  int     MoveSceneFrame;
 extern  float   TerrainMappingAlpha[TERRAIN_SIZE * TERRAIN_SIZE];
 extern  float   g_chrome[MAX_VERTICES][2];
@@ -75,11 +78,13 @@ void CSWaterTerrain::Render(void)
 	static DWORD lastOptionRead = 0;
 	static bool atmosphereEnabled = true;
 	static bool rainResponseEnabled = true;
+	static bool worldMaterial = false;
 	const DWORD tick = GetTickCount();
 	if (lastOptionRead == 0 || tick - lastOptionRead >= 1000)
 	{
 		atmosphereEnabled = GetPrivateProfileIntA("WaterVisual", "Atmosphere", 1, ".\\config.ini") != 0;
 		rainResponseEnabled = GetPrivateProfileIntA("WaterVisual", "RainResponse", 1, ".\\config.ini") != 0;
+		worldMaterial = GetPrivateProfileIntA("WaterVisual", "WorldMaterial", 0, ".\\config.ini") != 0;
 		lastOptionRead = tick;
 	}
 	float hour = 12.0f, rain = 0.0f, storm = 0.0f, dust = 0.0f, snow = 0.0f, fog = 0.0f;
@@ -89,8 +94,13 @@ void CSWaterTerrain::Render(void)
 	const float skyMix = atmosphereEnabled ? 0.72f + daylight * 0.28f : 1.0f;
 	const float rainRoughness = rainResponseEnabled ? (rain * 0.18f + storm * 0.12f) : 0.0f;
 
+	float sky[3]={0.08f+0.42f*daylight,0.14f+0.52f*daylight,0.27f+0.60f*daylight};
+	float sun[3];GetServerVisualSunDirection(sun[0],sun[1],sun[2]);
+	for(int axis=0;axis<3;++axis)sun[axis]=-sun[axis];
+	{
 	EnableAlphaTest();
 	BindTexture(BITMAP_MAPTILE);
+	LorenciaWaterMaterial::Scope surfaceMaterial(worldMaterial,WorldTime*.001f,CameraPosition,sun,sky,RealRenderFPS);
 	glBegin(GL_TRIANGLES);
 	glColor3f(0.11f * skyMix, 0.38f * skyMix, 0.52f * skyMix);
 
@@ -102,6 +112,7 @@ void CSWaterTerrain::Render(void)
 		glVertex3fv(m_Vertices[offset]);
 	}
 	glEnd();
+	}
 
 	EnableAlphaBlend();
 	BindTexture(BITMAP_MAPTILE + 1);

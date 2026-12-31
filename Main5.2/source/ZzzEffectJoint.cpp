@@ -2,6 +2,15 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "WizardVisual.h"
+#include "SkillEffectTextures.h"
+#include "ParticleAllocationBurst.h"
+#include "JointBatchTrial.h"
+#include "JointTailHistory.h"
+#include "SkillTrailTime.h"
+#include "JointUpdateProfile.h"
+#include "MapManager.h"
+#include <chrono>
 #include "MobileSpiritRender.h"
 #include "ZzzOpenglUtil.h"
 #include "ZzzBMD.h"
@@ -51,11 +60,135 @@ namespace
 		return 1;
 	}
 
+	bool IsProtectedCombatJoint(int type, int subtype)
+	{
+		return (type == MODEL_SPEARSKILL && subtype == 18) ||
+			((type == BITMAP_JOINT_SPIRIT || type == BITMAP_JOINT_SPIRIT2) && subtype == 29) ||
+			(type == BITMAP_JOINT_SPIRIT2 && subtype == 14);
+	}
+
 	bool IsRemoteTargetJoint(const JOINT* joint)
 	{
 		return joint != NULL && joint->Target != NULL &&
 			(Hero == NULL || joint->Target != &Hero->Object);
 	}
+}
+
+static constexpr float DeathStabJointLifetime = 30.f;
+static constexpr float DeathStabFlightTime = 6.f;
+
+static void UpdateDeathStabJoint(JOINT* joint)
+{
+	const float age = DeathStabJointLifetime - joint->LifeTime._runvalue;
+	const float progress = fminf(1.f, fmaxf(0.f, age / DeathStabFlightTime));
+	vec3_t path;
+	VectorSubtract(joint->TargetPosition, joint->StartPosition, path);
+	const float easedProgress = progress * (1.45f - .45f * progress);
+	VectorMA(joint->StartPosition, easedProgress, path, joint->Position);
+}
+
+static void RenderDeathStabJoint(JOINT* joint)
+{
+	vec3_t path;
+	VectorSubtract(joint->TargetPosition, joint->StartPosition, path);
+	if (DotProduct(path, path) <= 1.f)
+		return;
+
+	vec3_t lateral = { -path[1], path[0], 0.f };
+	const float lateralLength = sqrtf(DotProduct(lateral, lateral));
+	if (lateralLength <= 1.f)
+		return;
+	VectorScale(lateral, 1.f / lateralLength, lateral);
+
+	vec3_t view, billboard;
+	VectorSubtract(CameraPosition, joint->Position, view);
+	CrossProduct(path, view, billboard);
+	const float billboardLength = sqrtf(DotProduct(billboard, billboard));
+	if (billboardLength > 1.f)
+		VectorScale(billboard, 1.f / billboardLength, billboard);
+	else
+		VectorCopy(lateral, billboard);
+
+	const float age = DeathStabJointLifetime - joint->LifeTime._runvalue;
+	const float fadeIn = fminf(1.f, .45f + age * .32f);
+	const float fadeOut = fminf(1.f, fmaxf(0.f, joint->LifeTime._runvalue / 21.f));
+	const float intensity = fadeIn * fadeOut * fadeOut * (3.f - 2.f * fadeOut);
+	const float impact = fmaxf(0.f, 1.f - fabsf(age - DeathStabFlightTime) / 3.f);
+	constexpr int sections = 20;
+	struct Ribbon
+	{
+		float lateral;
+		float height;
+		float width;
+		float red;
+		float green;
+		float blue;
+	};
+	static constexpr Ribbon ribbons[] = {
+		{ -3.8f, +.80f, .18f, .22f, .37f, .67f },
+		{ -2.5f, -.55f, .25f, .28f, .66f, .88f },
+		{ -1.25f,+.35f, .22f, .40f, .59f, .88f },
+		{  0.f,  -.20f, .33f, .48f, .85f, 1.f  },
+		{ +1.3f, +.20f, .24f, .35f, .75f, .98f },
+		{ +2.4f, -.70f, .20f, .32f, .47f, .82f },
+		{ +3.6f, +.60f, .16f, .21f, .35f, .65f },
+	};
+
+	struct Vertex
+	{
+		vec3_t Point;
+		float Light;
+		float U;
+	};
+	EnableAlphaBlend();
+	BindTexture(joint->TexType);
+	glBegin(GL_TRIANGLES);
+	for (const auto& ribbon : ribbons)
+	{
+		Vertex strip[sections + 1][3];
+		for (int i = 0; i <= sections; ++i)
+		{
+			const float t = i / static_cast<float>(sections);
+			// Each ribbon moves as one piece; it never grows out of a fixed point.
+			vec3_t center;
+			VectorMA(joint->Position, -.99f * t, path, center);
+			const float sway = sinf(t * 5.7f + age * .23f + ribbon.lateral) * .23f;
+			VectorMA(center, (ribbon.lateral + sway) * joint->Scale * t, lateral, center);
+			center[2] += (ribbon.height + sway * .4f) * joint->Scale * t;
+
+			const float fadeAtEnds = fminf(1.f, t * 19.f) * (1.f - t * t);
+			const float nearTip = fmaxf(0.f, 1.f - 4.f * t);
+			const float light = intensity * fadeAtEnds * (1.f + .44f * impact * nearTip);
+			const float width = joint->Scale * ribbon.width * (.62f + .43f * t + .28f * impact * nearTip);
+			for (int side = 0; side < 3; ++side)
+			{
+				Vertex& vertex = strip[i][side];
+				VectorMA(center, (side - 1) * width, billboard, vertex.Point);
+				vertex.Light = side == 1 ? light : 0.f;
+				vertex.U = (21.f + t * 10.f) / 32.f;
+			}
+		}
+
+		const auto emit = [&ribbon](const Vertex& vertex)
+		{
+			glColor3f(ribbon.red * vertex.Light, ribbon.green * vertex.Light, ribbon.blue * vertex.Light);
+			glTexCoord2f(vertex.U, 16.5f / 32.f);
+			glVertex3fv(vertex.Point);
+		};
+		for (int i = 0; i < sections; ++i)
+		{
+			for (int side = 0; side < 2; ++side)
+			{
+				emit(strip[i][side]);
+				emit(strip[i][side + 1]);
+				emit(strip[i + 1][side]);
+				emit(strip[i][side + 1]);
+				emit(strip[i + 1][side + 1]);
+				emit(strip[i + 1][side]);
+			}
+		}
+	}
+	glEnd();
 }
 
 void CreateJointSync(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle, int SubType, OBJECT* Target, float Scale, short PK, WORD SkillIndex, WORD SkillSerialNum, int iChaIndex, const float* vColor, short int sTargetIndex)
@@ -69,7 +202,7 @@ void CreateJointSync(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t An
 void CreateJointFpsChecked(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle, int SubType, OBJECT* Target, float Scale, short PKKey, WORD SkillIndex, WORD SkillSerialNum, int iChaIndex, const float* vPriorColor, short int sTargetindex)
 {
 	static unsigned int s_CreateCounter = 0;
-	if (Hero != NULL && Target == &Hero->Object)
+	if (IsProtectedCombatJoint(Type, SubType) || (Hero != NULL && Target == &Hero->Object))
 	{
 		CreateJoint(Type, Position, TargetPosition, Angle, SubType, Target, Scale, PKKey, SkillIndex, SkillSerialNum, iChaIndex, vPriorColor, sTargetindex);
 		return;
@@ -83,8 +216,18 @@ void CreateJointFpsChecked(int Type, vec3_t Position, vec3_t TargetPosition, vec
 	CreateJoint(Type, Position, TargetPosition, Angle, SubType, Target, Scale, PKKey, SkillIndex, SkillSerialNum, iChaIndex, vPriorColor, sTargetindex);
 }
 
+static bool HasTimedRibbon(const JOINT* o)
+{
+	return (o->Type == BITMAP_JOINT_SPIRIT && o->SubType == MOBILE_EVIL_SPIRIT_SUBTYPE) ||
+		(o->Type == MODEL_SPEARSKILL && o->SubType == 0);
+}
+
+static SkillTrailTime::History s_Ribbons[MAX_JOINTS];
+
 void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle, int SubType, OBJECT* Target, float Scale, short PKKey, WORD SkillIndex, WORD SkillSerialNum, int iChaIndex, const float* vPriorColor, short int sTargetindex)
 {
+    const auto searchStart = JointUpdateProfile::Get().active
+        ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	// Preserve circular first-free order without a remainder per occupied slot.
 	for (int scan = 0, i = g_JointSearchStart; scan < MAX_JOINTS;
 		++scan, i = (i + 1 == MAX_JOINTS ? 0 : i + 1))
@@ -92,6 +235,7 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 		JOINT* o = &Joints[i];
 		if (!o->Live)
 		{
+			JointUpdateProfile::Allocation(static_cast<unsigned>(scan + 1), true, searchStart);
 			o->Live = true;
 			o->Type = Type;
 			o->TexType = o->Type;
@@ -151,6 +295,7 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 			}
 
 			o->NumTails = 0;
+			if (HasTimedRibbon(o)) s_Ribbons[i].Reset();
 			float Matrix[3][4];
 			vec3_t Position, p;
 
@@ -700,8 +845,12 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 				o->RenderType = RENDER_TYPE_ALPHA_BLEND_MINUS;
 				switch (o->SubType)
 				{
-				case 0:
 				case MOBILE_EVIL_SPIRIT_SUBTYPE:
+					o->RenderType = RENDER_TYPE_ALPHA_BLEND_MINUS;
+					o->TexType = BITMAP_EVIL_SPIRIT_BLACK_TRAIL;
+					Vector(.90f, .90f, .90f, o->Light);
+					[[fallthrough]];
+				case 0:
 					o->Weapon = CharacterMachine->PacketSerial;
 					o->Velocity = (70.f);
 					o->LifeTime = 49;
@@ -890,6 +1039,7 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 					Vector(1.0f, 0.6f, 0.4f, o->Light);
 					break;
 				case 14:
+				case 29: // Kundun continuous flame
 					o->Velocity = 0;
 					o->LifeTime = 10;
 					o->Scale = Scale;
@@ -1583,7 +1733,8 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 				VectorCopy(o->Position, o->TargetPosition);
 				break;
 			case MODEL_SPEARSKILL:
-				VectorCopy(o->Target->Position, o->TargetPosition);
+				if (o->SubType != 18)
+					VectorCopy(o->Target->Position, o->TargetPosition);
 				switch (o->SubType)
 				{
 				case 0:
@@ -1612,6 +1763,19 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 					o->MaxTails = 30;
 					o->TexType = BITMAP_JOINT_SPIRIT;
 					break;
+				case 18:
+				{
+					o->LifeTime = DeathStabJointLifetime;
+					o->MaxTails = 0;
+					o->NumTails = 0;
+					o->Scale = Scale;
+					o->TexType = BITMAP_FLARE_FORCE;
+					o->m_bCreateTails = false;
+					o->byOnlyOneRender = 1;
+					VectorCopy(o->Position, o->StartPosition);
+					UpdateDeathStabJoint(o);
+					break;
+				}
 				case 2:
 					VectorCopy(TargetPosition, o->TargetPosition);
 					Vector(1.0f, 0.3f, 0.3f, o->Light);
@@ -2662,6 +2826,10 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 				break;
 			}
 
+			// Seed the spirit at its cast position. The barrier starts on its orbit.
+			if (bCreateStartTail && o->Type == BITMAP_JOINT_SPIRIT && HasTimedRibbon(o))
+				s_Ribbons[i].Update(o->Tails, o->MaxTails, nullptr, 0.);
+
 			if (o->MaxTails > MAX_TAILS)
 				o->MaxTails = MAX_TAILS;
 
@@ -2674,6 +2842,7 @@ void CreateJoint(int Type, vec3_t Position, vec3_t TargetPosition, vec3_t Angle,
 			return;
 		}
 	}
+    JointUpdateProfile::Allocation(MAX_JOINTS, false, searchStart);
 }
 
 void DeleteJoint(int Type, OBJECT* Target, int SubType)
@@ -2715,11 +2884,7 @@ void CreateTailAxis(JOINT* o, float Matrix[3][4], BYTE axis)
 {
 	o->NumTails++;
 	if (o->NumTails > o->MaxTails - 1) o->NumTails = o->MaxTails - 1;
-	for (int j = o->NumTails - 1; j >= 0; j--)
-	{
-		for (int k = 0; k < 4; k++)
-			VectorCopy(o->Tails[j][k], o->Tails[j + 1][k]);
-	}
+	JointTailHistory::Shift(o->Tails,o->NumTails);
 	vec3_t Position, p;
 	if (axis == 0)
 	{
@@ -2757,11 +2922,7 @@ void CreateTailAxis(JOINT* o, float Matrix[3][4], float ScaleX, float ScaleY, BY
 {
 	o->NumTails++;
 	if (o->NumTails > o->MaxTails - 1) o->NumTails = o->MaxTails - 1;
-	for (int j = o->NumTails - 1; j >= 0; j--)
-	{
-		for (int k = 0; k < 4; k++)
-			VectorCopy(o->Tails[j][k], o->Tails[j + 1][k]);
-	}
+	JointTailHistory::Shift(o->Tails,o->NumTails);
 	vec3_t Position, p;
 	if (axis == 0)
 	{
@@ -2799,11 +2960,7 @@ void CreateTail(JOINT* o, float Matrix[3][4], bool Blur)
 {
 	o->NumTails++;
 	if (o->NumTails > o->MaxTails - 1) o->NumTails = o->MaxTails - 1;
-	for (int j = o->NumTails - 1; j >= 0; j--)
-	{
-		for (int k = 0; k < 4; k++)
-			VectorCopy(o->Tails[j][k], o->Tails[j + 1][k]);
-	}
+	JointTailHistory::Shift(o->Tails,o->NumTails);
 	vec3_t Position, p;
 	Vector(-o->Scale * 0.5f, 0.f, 0.f, Position);
 	VectorRotate(Position, Matrix, p);
@@ -2823,11 +2980,7 @@ void CreateTail(JOINT* o, float Matrix[3][4], float ScaleX, float ScaleY)
 {
 	o->NumTails++;
 	if (o->NumTails > o->MaxTails - 1) o->NumTails = o->MaxTails - 1;
-	for (int j = o->NumTails - 1; j >= 0; j--)
-	{
-		for (int k = 0; k < 4; k++)
-			VectorCopy(o->Tails[j][k], o->Tails[j + 1][k]);
-	}
+	JointTailHistory::Shift(o->Tails,o->NumTails);
 	vec3_t Position, p;
 	Vector(-ScaleX * 0.5f, 0.f, 0.f, Position);
 	VectorRotate(Position, Matrix, p);
@@ -3804,8 +3957,8 @@ void MoveJoint(JOINT* o, int iIndex)
 			{
 				// Keep Evil Spirit BLACK.  A slow + fast grayscale pulse changes
 				// density/visibility without introducing purple/blue coloration.
-				const float slowPulse = 0.78f + 0.16f * sinf(WorldTime * 0.010f + o->Angle[2] * 0.025f);
-				const float fastPulse = 0.94f + 0.06f * sinf(WorldTime * 0.027f + o->Angle[0] * 0.035f);
+				const float slowPulse = 0.79f + 0.12f * sinf(WorldTime * 0.008f + o->Angle[2] * 0.025f);
+				const float fastPulse = 0.97f + 0.03f * sinf(WorldTime * 0.018f + o->Angle[0] * 0.035f);
 				const float pulse = slowPulse * fastPulse;
 				if (o->Scale >= 80.f)
 				{
@@ -3826,6 +3979,15 @@ void MoveJoint(JOINT* o, int iIndex)
 					const float coreDarkness = 0.42f * pulse;
 					Vector(coreDarkness, coreDarkness, coreDarkness, o->Light);
 				}
+			}
+			else if (mobileSpirit)
+			{
+				const float age = 49.f - o->LifeTime._runvalue;
+				const float release = WizardVisual::Ramp(o->LifeTime._runvalue / 16.f);
+				const float rise = WizardVisual::Ramp(age / 6.f);
+				const float fade = rise * release;
+				const float shadow = (attackSpirit ? .78f : .48f) * fade;
+				Vector(shadow, shadow, shadow, o->Light);
 			}
 			else if (o->SubType != 19)
 			{
@@ -3998,14 +4160,25 @@ void MoveJoint(JOINT* o, int iIndex)
 		}
 		else if (o->SubType == 14)
 		{
+			o->Angle[0] -= timefac(2.0f);
+			const int variation = rand() % 5;
+			if (variation == 0)
+				CreateParticleSync(BITMAP_WATERFALL_3, o->Position, o->Angle, o->Light, 2);
+			else if (variation <= 2)
+				CreateParticleSync(BITMAP_WATERFALL_4, o->Position, o->Angle, o->Light, 2);
+			else
+				CreateParticleSync(BITMAP_WATERFALL_5, o->Position, o->Angle, o->Light, 4);
+		}
+		else if (o->SubType == 29)
+		{
 			Vector(1, 1, 1, Light);
 			vec3_t Position;
 			VectorCopy(o->Position, Position);
 			o->Angle[0] -= timefac(2.0f);
-			int r = rand() % 5;
-			if (r == 0) CreateParticleSync(BITMAP_WATERFALL_3, o->Position, o->Angle, o->Light, 2);
-			else if (r <= 2) CreateParticleSync(BITMAP_WATERFALL_4, o->Position, o->Angle, o->Light, 2);
-			else CreateParticleSync(BITMAP_WATERFALL_5, o->Position, o->Angle, o->Light, 4);
+			const float heading = o->Angle[2] * Q_PI / 180.f;
+			o->Position[0] += timefac(sinf(heading) * 18.f);
+			o->Position[1] -= timefac(cosf(heading) * 18.f);
+			CreateParticleSync(BITMAP_FIRE, o->Position, o->Angle, Light, 7, 0.7f);
 		}
 		else if (o->SubType == 15)
 		{
@@ -4185,6 +4358,11 @@ void MoveJoint(JOINT* o, int iIndex)
 		interpolatesum(o->Position, p);
 		break;
 	case MODEL_SPEARSKILL:
+		if (o->SubType == 18)
+		{
+			UpdateDeathStabJoint(o);
+			break;
+		}
 		if (o->m_iChaIndex != -1)
 		{
 			CHARACTER* pCharacter = gmCharacters->GetCharacter(o->m_iChaIndex);
@@ -4351,7 +4529,7 @@ void MoveJoint(JOINT* o, int iIndex)
 					break;
 				}
 			}
-			if (o->SubType == 0 || o->SubType == 4 || o->SubType == 9
+			if (o->SubType == 4 || o->SubType == 9
 				|| o->SubType == 10 || o->SubType == 11
 				|| o->SubType == 14 || o->SubType == 16)
 			{
@@ -4399,7 +4577,7 @@ void MoveJoint(JOINT* o, int iIndex)
 				o->TargetPosition[2] += (10.f);
 			}
 
-			if (o->SubType == 0 || o->SubType == 4 || o->SubType == 9
+			if (o->SubType == 4 || o->SubType == 9
 				|| o->SubType == 10 || o->SubType == 11
 				|| o->SubType == 14 || o->SubType == 16)
 			{
@@ -4420,12 +4598,29 @@ void MoveJoint(JOINT* o, int iIndex)
 				fSpeed[1] *= (0.5f);
 				fSpeed[2] *= (0.5f);
 			}
-			vDirTemp[0] = sinf((float)(iFrame + 55555) * fSpeed[0]) * cosf((float)iFrame * fSpeed[1]);
-			vDirTemp[1] = sinf((float)(iFrame + 55555) * fSpeed[0]) * sinf((float)iFrame * fSpeed[1]);
-			vDirTemp[2] = cosf((float)(iFrame + 55555) * fSpeed[0]);
+			float fSinAdd, fCosAdd;
+			if (o->SubType == 0)
+			{
+				// Keep fractional motion when the joint index adds millions to the phase.
+				const double pitch = (iFrame + 55555.) * fSpeed[0];
+				const double yaw = iFrame * fSpeed[1];
+				const double roll = (iFrame + 11111.) * fSpeed[2];
+				const double sinPitch = std::sin(pitch);
+				vDirTemp[0] = float(sinPitch * std::cos(yaw));
+				vDirTemp[1] = float(sinPitch * std::sin(yaw));
+				vDirTemp[2] = float(std::cos(pitch));
+				fSinAdd = float(std::sin(roll));
+				fCosAdd = float(std::cos(roll));
+			}
+			else
+			{
+				vDirTemp[0] = sinf((float)(iFrame + 55555) * fSpeed[0]) * cosf((float)iFrame * fSpeed[1]);
+				vDirTemp[1] = sinf((float)(iFrame + 55555) * fSpeed[0]) * sinf((float)iFrame * fSpeed[1]);
+				vDirTemp[2] = cosf((float)(iFrame + 55555) * fSpeed[0]);
 
-			float fSinAdd = sinf((float)(iFrame + 11111) * fSpeed[2]);
-			float fCosAdd = cosf((float)(iFrame + 11111) * fSpeed[2]);
+				fSinAdd = sinf((float)(iFrame + 11111) * fSpeed[2]);
+				fCosAdd = cosf((float)(iFrame + 11111) * fSpeed[2]);
+			}
 			vDir[2] = vDirTemp[0];
 			vDir[1] = fSinAdd * vDirTemp[1] + fCosAdd * vDirTemp[2];
 			vDir[0] = fCosAdd * vDirTemp[1] - fSinAdd * vDirTemp[2];
@@ -6029,6 +6224,14 @@ void MoveJoint(JOINT* o, int iIndex)
 	{
 		if (o->Type == BITMAP_JOINT_ENERGY && o->SubType == 54)
 			CreateTail(o, Matrix, true);
+		else if (HasTimedRibbon(o))
+		{
+			// Only the tip is generated here. History follows the wearer in local space.
+			o->NumTails = -1;
+			CreateTail(o, Matrix);
+			const float* anchor = o->Type == MODEL_SPEARSKILL ? o->TargetPosition : nullptr;
+			o->NumTails = s_Ribbons[iIndex].Update(o->Tails, o->MaxTails, anchor, timefac(1.) / REFERENCE_FPS);
+		}
 		else
 			CreateTail(o, Matrix);
 	}
@@ -6049,15 +6252,20 @@ void MoveJoint(JOINT* o, int iIndex)
 
 void MoveJoints()
 {
+    static const bool profile=GetPrivateProfileIntA("Renderer","Stats",0,".\\config.ini")!=0;
+    JointUpdateProfile::Begin(GetTickCount(),profile);
+    ParticleAllocationBurst::Scope particleBurst;
 	for (int i = 0; i < g_JointActiveEnd; i++)
 	{
 		JOINT* o = &Joints[i];
 		if (o->Live)
 		{
+            JointUpdateProfile::Scope updateProfile(o->Type,o->SubType);
 			MoveJoint(o, i);
 		}
 	}
 
+    JointUpdateProfile::End(GetTickCount(),World,g_JointActiveEnd);
 	while (g_JointActiveEnd > 0 && !Joints[g_JointActiveEnd - 1].Live)
 		--g_JointActiveEnd;
 }
@@ -6066,14 +6274,21 @@ void RenderJoints(BYTE bRenderOneMore)
 {
 	if (g_pOption->GetRenderEffect() == false)
 		return;
-	const int adaptiveStride = GetAdaptiveJointRenderStride(g_JointActiveEnd);
+	static const bool batchSkillsDefault=GetPrivateProfileIntA("Renderer","BatchSkillJoints",0,".\\config.ini")!=0;
+    static const bool batchTrial=GetPrivateProfileIntA("Renderer","JointBatchTrial",0,".\\config.ini")!=0;
+    JointBatchTrial::Get().Begin(batchTrial,GetTickCount(),SceneFlag==MAIN_SCENE?World:-1,g_JointActiveEnd);
+    const int batchMode=JointBatchTrial::Get().Mode();
+    const bool batchSkills=batchMode>=0 ? batchMode!=0 : batchSkillsDefault;
+    const auto batchStart=std::chrono::steady_clock::now();
+    const int adaptiveStride = GetAdaptiveJointRenderStride(g_JointActiveEnd);
 	GLint mobileClampSnapshot = -1;
+    unsigned batchedJoints=0,batchedSegments=0,compatibleJoints=0;
 
 	for (int i = 0; i < g_JointActiveEnd; i++)
 	{
 		JOINT* o = &Joints[i];
 		if (adaptiveStride > 1 && o->Live && IsRemoteTargetJoint(o) &&
-			(i % adaptiveStride) != 0)
+			!IsProtectedCombatJoint(o->Type, o->SubType) && (i % adaptiveStride) != 0)
 		{
 			continue;
 		}
@@ -6082,14 +6297,23 @@ void RenderJoints(BYTE bRenderOneMore)
 			o->Target != NULL && o->Target->CurrentAction != MONSTER01_ATTACK1)
 			continue;
 
+		if (o->Live && o->Type == MODEL_SPEARSKILL && o->SubType == 18)
+		{
+			if (bRenderOneMore != 2 && g_pOption->IsSkillEffectsEnabled() &&
+				(SceneFlag != MAIN_SCENE || TestFrustrum(o->Position, 800.f) ||
+				 TestFrustrum(o->TargetPosition, 400.f)))
+				RenderDeathStabJoint(o);
+			continue;
+		}
+
 		if (o->Live && o->NumTails > 0 && o->RenderFace != 0)
 		{
-			if (SceneFlag == MAIN_SCENE && !TestFrustrum(o->Position, 800.0f))
-				continue;
-
 			if (bRenderOneMore == 1 && o->byOnlyOneRender == 2)
 				continue;
 			else if (bRenderOneMore == 2 && o->byOnlyOneRender == 1)
+				continue;
+
+			if (SceneFlag == MAIN_SCENE && !TestFrustrum(o->Position, 800.0f))
 				continue;
 
 			switch (o->RenderType)
@@ -6186,6 +6410,13 @@ void RenderJoints(BYTE bRenderOneMore)
 				continue;
 			}
 
+            const bool compatibleTail=o->NumTails>1 &&
+                (o->Type==BITMAP_JOINT_THUNDER || o->Type==BITMAP_JOINT_THUNDER+1 ||
+                 o->Type==BITMAP_JOINT_ENERGY || o->Type==BITMAP_JOINT_SPIRIT ||
+                 o->Type==BITMAP_JOINT_SPARK || o->Type==BITMAP_JOINT_FORCE);
+            if(compatibleTail)++compatibleJoints;
+            const bool batchTail=batchSkills && compatibleTail;
+            if(batchTail){glBegin(GL_QUADS);++batchedJoints;batchedSegments+=o->NumTails;}
 			for (int j = 0; j < o->NumTails; j++)
 			{
 				if (o->Type == BITMAP_SMOKE && o->SubType == 0 && j < 1)
@@ -6239,12 +6470,12 @@ void RenderJoints(BYTE bRenderOneMore)
 					Luminosity *= (o->Light[0]);
 					glColor3f(Luminosity, Luminosity, Luminosity);
 
-					glBegin(GL_QUADS);
+					if(!batchTail)glBegin(GL_QUADS);
 					glTexCoord2f(Light1, 0.f); glVertex3fv(o->Tails[j][0]);
 					glTexCoord2f(Light1, 1.f); glVertex3fv(o->Tails[j][1]);
 					glTexCoord2f(Light2, 1.f); glVertex3fv(o->Tails[j + 1][1]);
 					glTexCoord2f(Light2, 0.f); glVertex3fv(o->Tails[j + 1][0]);
-					glEnd();
+					if(!batchTail)glEnd();
 				}
 				else
 				{
@@ -6356,7 +6587,7 @@ void RenderJoints(BYTE bRenderOneMore)
 						glMatrixMode(GL_MODELVIEW);
 						glPushMatrix();
 						glTranslatef(t_bias[0], t_bias[1], t_bias[2]);
-						glBegin(GL_QUADS);
+						if(!batchTail)glBegin(GL_QUADS);
 						glTexCoord2f(Light1, 1.f); glVertex3fv(o->Tails[j][2]);
 						glTexCoord2f(Light1, 0.f); glVertex3fv(o->Tails[j][3]);
 						glTexCoord2f(Light2, 0.f); glVertex3fv(o->Tails[j + 1][3]);
@@ -6365,7 +6596,7 @@ void RenderJoints(BYTE bRenderOneMore)
 						glTexCoord2f(Light1, 1.f); glVertex3fv(o->Tails[j][1]);
 						glTexCoord2f(Light2, 1.f); glVertex3fv(o->Tails[j + 1][1]);
 						glTexCoord2f(Light2, 0.f); glVertex3fv(o->Tails[j + 1][0]);
-						glEnd();
+						if(!batchTail)glEnd();
 						glPopMatrix();
 						continue;
 					}
@@ -6377,7 +6608,7 @@ void RenderJoints(BYTE bRenderOneMore)
 
 					// Both faces share the current color and texture. Submit directly
 					// without driver color readback, temporary arrays, or per-face state toggles.
-					glBegin(GL_QUADS);
+					if(!batchTail)glBegin(GL_QUADS);
 					if ((o->RenderFace & RENDER_FACE_ONE) == RENDER_FACE_ONE)
 					{
 						glTexCoord2f(L1, V2); glVertex3fv(o->Tails[j][2]);
@@ -6397,10 +6628,11 @@ void RenderJoints(BYTE bRenderOneMore)
 						glTexCoord2f(L2, V2); glVertex3fv(o->Tails[j + 1][1]);
 						glTexCoord2f(L2, V1); glVertex3fv(o->Tails[j + 1][0]);
 					}
-					glEnd();
+					if(!batchTail)glEnd();
 				}
 			}
-			if (o->Type == BITMAP_JOINT_HEALING && o->SubType == 8)
+			if(batchTail)glEnd();
+            if (o->Type == BITMAP_JOINT_HEALING && o->SubType == 8)
 				EnableDepthTest();
 			if (o->Type == BITMAP_JOINT_THUNDER + 1 && o->SubType == 6)
 			{
@@ -6413,6 +6645,14 @@ void RenderJoints(BYTE bRenderOneMore)
 			}
 		}
 	}
+    JointBatchTrial::Get().End(GetTickCount(),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-batchStart).count(),RealRenderFPS);
+    static DWORD lastBatchLog=0;const DWORD batchNow=GetTickCount();
+    static const bool jointStatsEnabled = GetPrivateProfileIntA("Renderer", "Stats", 0, ".\\config.ini") != 0;
+    if(jointStatsEnabled && batchNow-lastBatchLog>=5000){lastBatchLog=batchNow;
+        FILE* log=fopen("JointBatchProfile.log","a");if(log){
+            fprintf(log,"Time=%lu Pass=%u ActiveEnd=%d BatchedJoints=%u BatchedSegments=%u CompatibleJoints=%u Mode=%d\n",batchNow,(unsigned)bRenderOneMore,g_JointActiveEnd,batchedJoints,batchedSegments,compatibleJoints,batchMode);fclose(log);
+        }
+    }
 }
 
 void GetMagicScrew(int iParam, vec3_t vResult, float fSpeedRate)
@@ -6424,9 +6664,12 @@ void GetMagicScrew(int iParam, vec3_t vResult, float fSpeedRate)
 	fSpeed[1] *= (fSpeedRate);
 	fSpeed[2] *= (fSpeedRate);
 
-	vDirTemp[0] = sinf((float)(iFrame + 55555) * fSpeed[0]) * cosf((float)iFrame * fSpeed[1]);
-	vDirTemp[1] = sinf((float)(iFrame + 55555) * fSpeed[0]) * sinf((float)iFrame * fSpeed[1]);
-	vDirTemp[2] = cosf((float)(iFrame + 55555) * fSpeed[0]);
+	const float angle = (float)(iFrame + 55555) * fSpeed[0];
+	const float sinAngle = sinf(angle);
+	const float phase = (float)iFrame * fSpeed[1];
+	vDirTemp[0] = sinAngle * cosf(phase);
+	vDirTemp[1] = sinAngle * sinf(phase);
+	vDirTemp[2] = cosf(angle);
 
 	float fSinAdd = sinf((float)(iFrame + 11111) * fSpeed[2]);
 	float fCosAdd = cosf((float)(iFrame + 11111) * fSpeed[2]);

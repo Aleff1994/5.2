@@ -2,6 +2,14 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "WizardVisual.h"
+#include "GOBoid.h"
+#include "BossBeamVisual.h"
+#include "KundunVisualSchedule.h"
+#include "WaterWorld.h"
+#include <chrono>
+#include <cstdio>
+#include "ParticleAllocationBurst.h"
 #include "MobileSpiritRender.h"
 #include "NewUISystem.h"
 #include "ZzzOpenglUtil.h"
@@ -29,6 +37,7 @@
 #include "SkillManager.h"
 
 extern float RealRenderFPS;
+
 
 
 PARTICLE  Particles[MAX_PARTICLES];
@@ -79,16 +88,22 @@ static bool IsRemoteOwnedEffect(const OBJECT* effect)
 		(Hero == NULL || effect->Owner != &Hero->Object);
 }
 
-static bool IsProtectedSkillEffect(const OBJECT* effect)
+static bool IsProtectedSkillEffect(int type)
 {
-	if (effect == NULL)
-		return false;
 
 	// These are gameplay skills, including the wheel weapons used by Twist
 	// Slash. They keep every visual pass even when decorative remote effects are
 	// being sampled for performance.
-	switch (effect->Type)
+	switch (type)
 	{
+	case MODEL_CUNDUN_SKILL:
+	case MODEL_CUNDUN_DRAGON_HEAD:
+	case MODEL_CUNDUN_PHOENIX:
+	case MODEL_CUNDUN_GHOST:
+	case MODEL_ICE:
+	case MODEL_ICE_SMALL:
+	case MODEL_BLIZZARD:
+	case MODEL_SKILL_INFERNO:
 	case MODEL_FIRE:
 	case MODEL_DARK_SCREAM:
 	case MODEL_DARK_SCREAM_FIRE:
@@ -498,6 +513,7 @@ bool DeleteParticle(int iType)
 		if (o->Live && o->Type == iType)
 		{
 			o->Live = false;
+            ParticleAllocationBurst::Invalidate();
 			o->Target = NULL;
 			return true;
 		}
@@ -631,7 +647,7 @@ void CreateEffectSync(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int
 void CreateEffectFpsChecked(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int SubType, OBJECT* Owner, short PKKey, WORD SkillIndex, WORD Skill, WORD SkillSerialNum, float Scale, short int sTargetIndex)
 {
 	static unsigned int s_CreateCounter = 0;
-	if (Hero != NULL && Owner == &Hero->Object)
+	if (IsProtectedSkillEffect(Type) || (Hero != NULL && Owner == &Hero->Object))
 	{
 		CreateEffect(Type, Position, Angle, Light, SubType, Owner, PKKey, SkillIndex, Skill, SkillSerialNum, Scale, sTargetIndex);
 		return;
@@ -654,6 +670,7 @@ void CreateEffect(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int Sub
 	// skill pool while scanning the regular effect pool.
 	const bool bSkillEffect = (g_SkillEffects.IsSkillEffect(Type, Position, Angle, Light, SubType, Owner, PKKey, SkillIndex, Skill, SkillSerialNum, Scale, sTargetIndex) != FALSE);
 	if (bSkillEffect && g_pOption != NULL && !g_pOption->IsSkillEffectsEnabled()) return;
+    if(bSkillEffect)WaterWorld::SkillImpact(Position[0],Position[1],Position[2]);
 
 	if (bSkillEffect)
 	{
@@ -1766,7 +1783,7 @@ void CreateEffect(OBJECT* o, int Type, vec3_t Position, vec3_t Angle, vec3_t Lig
 		switch (o->SubType)
 		{
 		case 0:
-			Vector(0.8f, 0.8f, 0.8f, o->Light);
+			Vector(.90f, .67f, .44f, o->Light);
 			o->LifeTime = 15;
 			break;
 		case 1:
@@ -2234,7 +2251,7 @@ void CreateEffect(OBJECT* o, int Type, vec3_t Position, vec3_t Angle, vec3_t Lig
 			o->LifeTime = 1;
 			o->BlendMesh = 0;
 			o->BlendMeshLight = o->Light[0];
-			o->Scale = 1.3f;
+			o->Scale = o->SubType == MOBILE_EVIL_HEAD_SUBTYPE ? 1.12f : 1.3f;
 			o->RenderType = RENDER_DARK;
 		}
 		else
@@ -3083,6 +3100,8 @@ void CreateEffect(OBJECT* o, int Type, vec3_t Position, vec3_t Angle, vec3_t Lig
 			o->Scale = (float)(rand() % 4 + 8) * 0.1f;
 			o->Position[2] += (120.f);
 			Vector(0.f, -50.f, 0.f, o->Direction);
+			if (o->SubType == 1)
+				VectorCopy(o->Position, o->EyeLeft);
 		}
 		break;
 	case MODEL_BONE1:
@@ -3618,12 +3637,13 @@ void CreateEffect(OBJECT* o, int Type, vec3_t Position, vec3_t Angle, vec3_t Lig
 		VectorCopy(o->Position, o->StartPosition);
 		o->Position[2] += (50.f);
 
-		if (o->SubType == 0)
+		if (o->SubType == 0 && (g_pOption == NULL || g_pOption->IsSkillEffectsEnabled()))
 		{
-			for (int j = 0; j < 60; ++j)
-			{
-				CreateJoint(BITMAP_LIGHT, o->Position, o->Position, o->Angle, 0, NULL, (float)(rand() % 40 + 70));
-			}
+			vec3_t core = { .95f, .85f, .68f };
+			vec3_t ember = { 1.f, .59f, .24f };
+			CreateParticleFpsChecked(BITMAP_SHOCK_WAVE, o->Position, o->Angle, core, 0, .72f);
+			for (int j = 0; j < 8; ++j)
+				CreateParticleFpsChecked(BITMAP_SPARK + 1, o->Position, o->Angle, ember, 11, .82f);
 		}
 		break;
 	case MODEL_AIR_FORCE:
@@ -4130,7 +4150,7 @@ void CreateEffect(OBJECT* o, int Type, vec3_t Position, vec3_t Angle, vec3_t Lig
 		VectorCopy(o->Position, Position);
 		o->Position[2] += (100);
 
-		float fAngle = float(rand() % 360);
+		const float fAngle = o->Angle[2] * Q_PI / 180.0f;
 		float fDistance = float(rand() % 600 + 200);
 		Position[0] = o->Position[0] + sinf(fAngle) * fDistance;
 		Position[1] = o->Position[1] + cosf(fAngle) * fDistance;
@@ -4171,9 +4191,13 @@ void CreateEffect(OBJECT* o, int Type, vec3_t Position, vec3_t Angle, vec3_t Lig
 		{
 		case 0:
 			o->LifeTime = 30;
+            o->Skill = 0;
+            o->PKKey = 0;
 			break;
 		case 1:
 			o->LifeTime = 30;
+            o->Skill = 0;
+            o->PKKey = 0;
 			break;
 		case 2:
 			o->LifeTime = 40;
@@ -6963,7 +6987,8 @@ void CreateBomb3(vec3_t vPos, int iSubType, float fScale)
 {
 	vec3_t vBombPos, vAngle, vLight;
 	Vector((float)(rand() % 60 + 60 + 90), 0.f, (float)(rand() % 30), vAngle);
-	Vector(1.0f, 1.0f, 1.0f, vLight);
+	Vector(vPos[0], vPos[1], vPos[2] + 48.f, vBombPos);
+	Vector(1.f, .81f, .58f, vLight);
 	for (int i = 0; i < 2; ++i)
 	{
 		if (iSubType == 2)
@@ -7045,7 +7070,17 @@ void CreateInferno(vec3_t Position, int SubType)
 		AngleMatrix(Angle, Matrix);
 		VectorRotate(p, Matrix, p2);
 		VectorAdd(Position, p2, p2);
-		CreateBomb(p2, true, SubType);
+		if (SubType == 0 || SubType == 1)
+		{
+			CreateBomb(p2, false, SubType);
+			vec3_t flamePosition, flameLight;
+			VectorCopy(p2, flamePosition);
+			flamePosition[2] += 65.f + 8.f * (j % 3);
+			Vector(.91f, .50f, .22f, flameLight);
+			CreateParticleSync(BITMAP_EXPLOTION_MONO, flamePosition, Angle, flameLight, 0, .73f + .09f * (j % 3));
+		}
+		else
+			CreateBomb(p2, true, SubType);
 
 		if (SubType == 1)
 		{
@@ -7265,10 +7300,8 @@ void MoveEffect(OBJECT* o, int iIndex)
 		if (o->Timer < o->Angle[1])
 			o->Angle[1] -= timefac(0.5f);
 
-		// Monster32 needs a sky-wide route rather than the small legacy corner loop.
-		const float flightRadius = (World == WD_55LOGINSCENE) ? 6000.0f : 800.0f;
-		const float turnScale = 800.0f / flightRadius;
-		if (fTemp <= flightRadius)
+		// Main S3: turn after leaving the original 800-unit radius.
+		if (fTemp <= 800.0f)
 		{
 			o->Kind = 2;
 			o->Distance = 0.0f;
@@ -7285,12 +7318,12 @@ void MoveEffect(OBJECT* o, int iIndex)
 			}
 			if (o->Timer >= o->Angle[2] - 60.0f)
 			{
-				o->Angle[2] += (0.5f * o->Gravity * 3.0f * turnScale) * timefac(1.0);
+				o->Angle[2] += timefac(0.5f * o->Gravity * 3.0f);
 				o->Kind = 1;
 			}
 			else if (o->Timer <= o->Angle[2] + 60.0f)
 			{
-				o->Angle[2] += (0.5f * o->Gravity * 3.0f * turnScale) * timefac(1.0);
+				o->Angle[2] += timefac(0.5f * o->Gravity * 3.0f);
 				o->Kind = 0;
 			}
 			else
@@ -7305,12 +7338,8 @@ void MoveEffect(OBJECT* o, int iIndex)
 			o->LifeTime = 1000;
 			o->life_time_work = standlimit(1000);
 		}
-		// Do not change the path/turning code above. Only keep Monster32 on the
-		// exact flying action already used by GOBoid for this same model.
 		if (World == WD_55LOGINSCENE && o->CurrentAction != MONSTER01_DIE + 1)
-		{
 			SetAction(o, MONSTER01_DIE + 1);
-		}
 	}
 	break;
 	case MODEL_ARROW_AUTOLOAD:
@@ -9139,11 +9168,13 @@ void MoveEffect(OBJECT* o, int iIndex)
 	case BITMAP_FLAME:
 		if (o->SubType == 0)
 		{
-			for (int j = 0; j < 6; j++)
+			const float heat = .84f + .11f * sinf(o->LifeTime._runvalue * .36f);
+			Vector(heat, .78f * heat, .52f * heat, Light);
+			for (int j = 0; j < 4; ++j)
 			{
-				Vector((float)(rand() % 50 - 25), (float)(rand() % 50 - 25), 0.f, Position);
+				Vector((float)(rand() % 44 - 22), (float)(rand() % 44 - 22), 0.f, Position);
 				VectorAdd(Position, o->Position, Position);
-				CreateParticleSync(BITMAP_FLAME, Position, o->Angle, Light);
+				CreateParticleSync(BITMAP_FLAME, Position, o->Angle, Light, 0, j == 0 ? 1.05f : .82f);
 			}
 			if (rand() % 8 == 0)
 			{
@@ -9213,9 +9244,11 @@ void MoveEffect(OBJECT* o, int iIndex)
 		}
 		else if (o->SubType == 5)
 		{
-			Vector((float)(rand() % 32 - 16), (float)(rand() % 32 - 16), 0.f, Position);
-			VectorAdd(Position, o->Position, Position);
-			CreateParticleSync(BITMAP_FLAME, Position, o->Angle, Light, 0, o->Scale);
+			const float phase = o->LifeTime._runvalue * .58f + float(iIndex % 32);
+			Vector(o->Position[0] + 10.f * sinf(phase), o->Position[1] + 10.f * cosf(phase), o->Position[2], Position);
+			const float heat = .82f * WizardVisual::Ramp(o->LifeTime._runvalue / 8.f);
+			Vector(heat, .76f * heat, .50f * heat, Light);
+			CreateParticleSync(BITMAP_FLAME, Position, o->Angle, Light, 0, o->Scale * .82f);
 		}
 		else if (o->SubType == 6)
 		{
@@ -10100,12 +10133,23 @@ void MoveEffect(OBJECT* o, int iIndex)
 			}
 			CreateParticleFpsChecked(BITMAP_SHINY + 4, Position, o->Angle, Light);
 			CreateParticleFpsChecked(BITMAP_EXPLOTION, Position, o->Angle, Light);
+			if (o->Owner && o->Owner->Type == MODEL_PLAYER)
+			    BlastGroundContact(o->Position);
 			if (o->Owner == &Hero->Object && checkNormalizer)
 				AttackCharacterRange(o->Skill, o->Position, 150.f, o->Weapon, o->PKKey);
 			o->Live = false;
 		}
 		VectorCopy(o->Position, o->EyeLeft);
-		Vector(Luminosity * 0.2f, Luminosity * 0.4f, Luminosity * 1.f, Light);
+		if (o->Owner && o->Owner->Type == MODEL_PLAYER)
+        {
+			const float glow = .62f * WizardVisual::Ramp((30.f - o->LifeTime._runvalue) / 5.f);
+			o->BlendMeshLight = .30f + glow;
+			Vector(.24f * glow, .48f * glow, glow, Light);
+        }
+		else
+        {
+			Vector(Luminosity * .2f, Luminosity * .4f, Luminosity, Light);
+        }
 		AddTerrainLight(o->Position[0], o->Position[1], Light, 2, PrimaryTerrainLight);
 		break;
 	case MODEL_WAVE:
@@ -10184,6 +10228,11 @@ void MoveEffect(OBJECT* o, int iIndex)
 		if (o->SubType < 4)
 		{
 			o->BlendMeshLight = o->LifeTime._runvalue / 20.f;
+			if (o->SubType == 0)
+			{
+				const float remaining = fminf(1.f, fmaxf(0.f, o->LifeTime._runvalue / 15.f));
+				o->BlendMeshLight = .78f * remaining * remaining * (3.f - 2.f * remaining);
+			}
 			if (o->SubType != 2)
 			{
 				Vector(-Luminosity * 0.5f, -Luminosity * 0.5f, -Luminosity * 0.5f, Light);
@@ -10285,6 +10334,7 @@ void MoveEffect(OBJECT* o, int iIndex)
 		CreateEffectSync(MODEL_SKILL_WHEEL2, o->Position, o->Angle, o->Light, (4) - (int)o->LifeTime, o->Owner, o->PKKey, o->Skill, o->Kind);
 		break;
 	case MODEL_SKILL_WHEEL2:
+	{
 		switch (o->SubType)
 		{
 		case 1:
@@ -10313,50 +10363,42 @@ void MoveEffect(OBJECT* o, int iIndex)
 		VectorAdd(o->Owner->Position, Position, o->Position);
 		o->Angle[2] -= (18) * timefac(1.0);//
 
-		CreateParticleSync(BITMAP_SMOKE, o->Position, o->Angle, o->Light, 93);
-		Vector(Luminosity * 0.3f, Luminosity * 0.3f, Luminosity * 0.3f, Light);
-		AddTerrainLight(o->Position[0], o->Position[1], Light, 3, PrimaryTerrainLight);
-		Vector(1.f, 1.f, 1.f, Light);
-
-		Height = 20.f;
-		if (gMapManager->InHellas())
+		const bool underwater = gMapManager->InHellas();
+		const DWORD particleInterval = (std::max)(1UL, standlimit(4));
+		const bool showDebris = !underwater && o->LifeTime > 19.f && o->life_time_work % particleInterval == 0;
+		if (showDebris)
 		{
-			Height = 60.f;
-			Vector((float)(rand() % 60 + 60 - 90), 0.f, (float)(rand() % 30 + 90), Angle);
-			VectorAdd(Angle, o->Angle, Angle);
 			VectorCopy(o->Position, Position);
-			Position[0] += (rand() % 20 - 10);
-			Position[1] += (rand() % 20 - 10);
-			Position[2] += (120.f);
-			Vector(0.5f, 0.5f, 0.5f, Light);
-			CreateParticleSync(BITMAP_WATERFALL_5, Position, Angle, Light, 3);
+			Position[2] = RequestTerrainHeight(Position[0], Position[1]) + 8.f;
+			Vector(.35f, .31f, .27f, Light);
+			CreateParticleSync(BITMAP_SMOKE, Position, o->Angle, Light, 93, .65f);
 		}
-		else
-		{
-			for (int j = 0; j < 3; j++)
-			{
-				Vector((float)(rand() % 60 + 60 - 90), 0.f, (float)(rand() % 30 + 90), Angle);
-				VectorAdd(o->Angle, Angle, Angle);
-				VectorCopy(o->Position, Position);
-				Position[0] += (rand() % 20 - 10);
-				Position[1] += (rand() % 20 - 10);
-				CreateJointSync(BITMAP_JOINT_SPARK, Position, Position, Angle);
-				if (j == 0)
-					CreateParticleSync(BITMAP_SPARK, Position, Angle, Light);
-			}
-		}
-		VectorCopy(o->Position, Position);
-		Position[2] += (Height);
-		Vector(1.f, 0.8f, 0.6f, Light);
-		CreateSprite(BITMAP_LIGHT, Position, 2.f, Light, o);
 
-		if (gMapManager->InHellas() && o->life_time_work % standlimit(4))
+		Vector(Luminosity * .22f, Luminosity * .27f, Luminosity * .34f, Light);
+		AddTerrainLight(o->Position[0], o->Position[1], Light, 2, PrimaryTerrainLight);
+		VectorCopy(o->Position, Position);
+		Position[2] += underwater ? 60.f : 70.f;
+		if (underwater)
+		{
+			Vector(.5f, .5f, .5f, Light);
+			CreateParticleSync(BITMAP_WATERFALL_5, Position, o->Angle, Light, 3);
+		}
+		else if (showDebris)
+		{
+			Vector(.94f, .73f, .43f, Light);
+			CreateParticleSync(BITMAP_SPARK + 1, Position, o->Angle, Light, 11, .60f);
+		}
+		Vector(.72f, .82f, .97f, Light);
+		CreateSprite(BITMAP_LIGHT, Position, .86f, Light, o);
+
+		if (underwater && o->life_time_work % particleInterval)
 		{
 			int PositionX = (int)(o->Position[0] / TERRAIN_SCALE);
 			int PositionY = (int)(o->Position[1] / TERRAIN_SCALE);
 			AddWaterWave(PositionX, PositionY, 2, -150);
 		}
 		break;
+	}
 	case MODEL_SKILL_FISSURE:
 	{
 		if (o->LifeTime == 8)
@@ -10467,22 +10509,38 @@ void MoveEffect(OBJECT* o, int iIndex)
 			o->StartPosition[2] = RequestTerrainHeight(o->StartPosition[0], o->StartPosition[1]) + AddHeight;
 			AddHeight = 3.f;
 
-			CreateParticleFpsChecked(BITMAP_EXPLOTION, o->StartPosition, Angle, light, 0, 0.5f);
-
-			if (o->Kind == 0)
+			const bool knightImpact = o->Kind == 0 && o->Owner &&
+				o->Owner->Type == MODEL_PLAYER && !gMapManager->InHellas();
+			if (knightImpact)
 			{
-				for (int j = 0; j < 8; j++)
+				Vector(1.f, .77f, .45f, light);
+				CreateParticleFpsChecked(BITMAP_EXPLOTION, o->StartPosition, Angle, light, 0, .34f, o->Owner);
+				Vector(.43f, .35f, .28f, Light);
+				CreateParticleFpsChecked(BITMAP_SMOKE, o->StartPosition, Angle, Light, 93, 1.1f, o->Owner);
+				Vector(1.f, .58f, .20f, Light);
+				AddTerrainLight(o->StartPosition[0], o->StartPosition[1], Light, 2, PrimaryTerrainLight);
+				for (int j = 0; j < 5; ++j)
+					CreateParticleFpsChecked(BITMAP_SPARK + 1, o->StartPosition, Angle, Light, 11, .85f, o->Owner);
+			}
+			else
+			{
+				CreateParticleFpsChecked(BITMAP_EXPLOTION, o->StartPosition, Angle, light, 0, 0.5f);
+				if (o->Kind == 0)
 				{
-					Vector((float)(rand() % 60 - 60.f), 0.f, (float)(rand() % 30 + 90), Angle);
-					VectorAdd(Angle, o->Angle, Angle);
-					VectorCopy(o->StartPosition, Position);
-					Position[0] += (rand() % 20 - 10);
-					Position[1] += (rand() % 20 - 10);
-					CreateJointFpsChecked(BITMAP_JOINT_SPARK, Position, Position, Angle);
-					if (j == 0)
-						CreateParticle(BITMAP_SPARK, Position, Angle, Light);
+					for (int j = 0; j < 8; j++)
+					{
+						Vector((float)(rand() % 60 - 60.f), 0.f, (float)(rand() % 30 + 90), Angle);
+						VectorAdd(Angle, o->Angle, Angle);
+						VectorCopy(o->StartPosition, Position);
+						Position[0] += (rand() % 20 - 10);
+						Position[1] += (rand() % 20 - 10);
+						CreateJointFpsChecked(BITMAP_JOINT_SPARK, Position, Position, Angle);
+						if (j == 0)
+							CreateParticle(BITMAP_SPARK, Position, Angle, Light);
+					}
 				}
 			}
+
 			Vector(0.f, 0.f, 0.f, Angle);
 
 			if (o->Kind == 0)
@@ -10955,32 +11013,28 @@ void MoveEffect(OBJECT* o, int iIndex)
 		switch (o->SubType)
 		{
 		case 0:
-			o->BlendMeshLight = o->LifeTime._runvalue * 0.1f;
+			o->BlendMeshLight = .78f * WizardVisual::Ramp(o->LifeTime._runvalue / 10.f);
 			o->BlendMeshTexCoordU = -o->LifeTime._runvalue * 0.1f;
-			o->Scale = 1.0f + sinf(WorldTime * 0.008f) * 0.18f;
+			o->Scale = 1.f + sinf(WorldTime * .005f) * .08f;
 
-			CreateParticleSync(BITMAP_SMOKE, o->Position, o->Angle, o->Light, 3, 1.3f);
+			if (o->LifeTime.duration(2))
 			{
 				vec3_t vEvilLight;
-				Vector(0.65f, 0.08f, 0.95f, vEvilLight);
-				CreateParticleSync(BITMAP_FLAME, o->Position, o->Angle, vEvilLight, 0, 0.6f);
+				Vector(.30f, .19f, .42f, vEvilLight);
+				CreateParticleSync(BITMAP_FLAME, o->Position, o->Angle, vEvilLight, 0, 0.42f);
 			}
 			Vector(90.f, 0.f, o->Angle[2], Angle);
-			if (rand() % 3 != 0)
+			if (o->LifeTime.duration(2))
 			{
-				Vector(o->Position[0] - 200.f, o->Position[1], o->Position[2] + 700.f, Position);
-				CreateJointSync(BITMAP_JOINT_THUNDER, Position, o->Position, Angle, 0, o, 10.f);
-			}
-			if (rand() % 3 != 0)
-			{
-				Vector(o->Position[0] + 200.f, o->Position[1], o->Position[2] + 700.f, Position);
-				CreateJointSync(BITMAP_JOINT_THUNDER, Position, o->Position, Angle, 0, o, 10.f);
+			    const float side = fmodf(o->LifeTime._runvalue, 4.f) < 2.f ? -200.f : 200.f;
+			    Vector(o->Position[0] + side, o->Position[1], o->Position[2] + 700.f, Position);
+			    CreateJointSync(BITMAP_JOINT_THUNDER, Position, o->Position, Angle, 0, o, 5.f);
 			}
 			o->Position[2] = RequestTerrainHeight(o->Position[0], o->Position[1]);
 			if (rand() % 4 == 0)
 				CreateEffectSync(MODEL_STONE1 + rand() % 2, o->Position, o->Angle, o->Light, 2);
-			Vector(-Luminosity * 0.55f, -Luminosity * 0.15f, -Luminosity * 0.6f, Light);
-			AddTerrainLight(o->Position[0], o->Position[1], Light, 6, PrimaryTerrainLight);
+			// Subtracting red and blue from snow caused a green-black disc under Twister.
+
 
 			if (battleCastle::IsBattleCastleStart())
 			{
@@ -11413,8 +11467,8 @@ void MoveEffect(OBJECT* o, int iIndex)
 				VectorAdd(Position, o->Position, Position);
 				CreateEffectSync(MODEL_STONE1 + rand() % 2, Position, o->Angle, o->Light, 1);
 			}
-			Vector(Luminosity * 1.f, Luminosity * 0.8f, Luminosity * 0.2f, Light);
-			AddTerrainLight(o->Position[0], o->Position[1], Light, 4, PrimaryTerrainLight);
+			Vector(.78f * Luminosity, .51f * Luminosity, .22f * Luminosity, Light);
+			AddTerrainLight(o->Position[0], o->Position[1], Light, 3, PrimaryTerrainLight);
 		}
 		else if (o->SubType == 3)
 		{
@@ -11539,7 +11593,14 @@ void MoveEffect(OBJECT* o, int iIndex)
 	case MODEL_EFFECT_SAPITRES_ATTACK_2:
 		if (o->SubType == 0 || o->SubType == 10 || o->SubType == 12)
 		{
-			VectorAdd(o->Position, o->Direction, o->Position);
+			// Visual debris uses geometric drag per legacy tick, not per draw.
+			const float dt = static_cast<float>(timefac(1.f));
+			const float drag = static_cast<float>(timepow(.9f));
+			const float distanceScale = (1.f - drag) / .1f;
+			for (int axis = 0; axis < 3; ++axis)
+				o->Position[axis] += o->Direction[axis] * distanceScale;
+			VectorScale(o->Direction, drag, o->Direction);
+			o->Position[2] += dt * (o->Gravity + 1.5f * (1.f - dt));
 		}
 		else if (o->Type == MODEL_EFFECT_SAPITRES_ATTACK_2 && o->SubType == 14)
 		{
@@ -11559,8 +11620,11 @@ void MoveEffect(OBJECT* o, int iIndex)
 			VectorRotate(o->Direction, Matrix, Position);
 			VectorAdd(o->Position, Position, o->Position);
 		}
-		VectorScale(o->Direction, 0.9f, o->Direction);
-		o->Position[2] += (o->Gravity);
+		if (o->SubType != 0 && o->SubType != 10 && o->SubType != 12)
+		{
+			VectorScale(o->Direction, 0.9f, o->Direction);
+			o->Position[2] += o->Gravity;
+		}
 		if (o->SubType == 0 || o->SubType == 10 || o->SubType == 12 || o->SubType == 13)
 		{
 			o->Gravity -= timefac(3.f);
@@ -11568,7 +11632,7 @@ void MoveEffect(OBJECT* o, int iIndex)
 			if (o->Position[2] < Height)
 			{
 				o->Position[2] = Height;
-				o->Gravity = -o->Gravity * timepow(0.5f);
+				o->Gravity = -o->Gravity * (o->SubType == 13 ? float(timepow(.5f)) : .5f);
 				o->LifeTime -= timefac(4);
 				o->Angle[0] -= timefac(o->Scale * 128.f);
 			}
@@ -12437,7 +12501,13 @@ void MoveEffect(OBJECT* o, int iIndex)
 
 		o->Position[2] = RequestTerrainHeight(o->Position[0], o->Position[1]) + 3.f;
 
-		CreateParticleSync(BITMAP_FLAME, o->Position, o->Angle, o->Light, 8, (o->Scale - 0.4f) * 3.5f);
+		const float flameScale = o->Scale - .40f;
+		if (flameScale > .07f)
+		{
+			const float heat = fminf(1.f, flameScale * 2.f);
+			Vector(heat, .73f * heat, .48f * heat, Light);
+			CreateParticleSync(BITMAP_FLAME, o->Position, o->Angle, Light, 8, flameScale * 2.8f);
+		}
 		if (o->Type == MODEL_DARK_SCREAM)
 		{
 			CheckClientArrow(o);
@@ -12838,11 +12908,13 @@ void MoveEffect(OBJECT* o, int iIndex)
 			{
 				if (o->SubType == 6 || o->SubType == 7 || o->SubType == 8)
 				{
-					Vector(0.5f, 0.5f, 1.f, Light);
-					CreateSprite(BITMAP_LIGHT, o->Position, 3.f, Light, o);
-					Vector(1.f, 1.f, 1.f, Light);
-					CreateSprite(BITMAP_SHINY + 1, o->Position, 3.f, Light, o, (float)(rand() % 360), 1);
-					CreateSprite(BITMAP_SHINY + 1, o->Position, 4.f, o->Light, o, (float)(rand() % 360));
+					const bool decay = (o->SubType == 6);
+				const float spin = WorldTime * .13f + float(iIndex % 360);
+				Vector(decay ? .06f : .50f, decay ? .15f : .50f, decay ? .09f : 1.f, Light);
+					CreateSprite(BITMAP_LIGHT, o->Position, decay ? 2.f : 3.f, Light, o);
+					Vector(decay ? .19f : 1.f, decay ? .43f : 1.f, decay ? .25f : 1.f, Light);
+					CreateSprite(BITMAP_SHINY + 1, o->Position, decay ? 1.60f : 3.f, Light, o, spin, 1);
+					CreateSprite(BITMAP_SHINY + 1, o->Position, decay ? 2.1f : 4.f, decay ? Light : o->Light, o, decay ? -spin : 73.f - spin * .8f);
 
 					VectorCopy(o->HeadAngle, o->Angle);
 				}
@@ -12866,9 +12938,10 @@ void MoveEffect(OBJECT* o, int iIndex)
 				Vector(o->Position[0], o->Position[1], o->Position[2] + 80.f, Position);
 				if (o->SubType == 6 || o->SubType == 7 || o->SubType == 8)
 				{
-					BYTE smokeNum = 15;
+					BYTE smokeNum = 7;
 
-					Vector(0.f, 0.5f, 0.f, Light);
+					if (o->SubType == 6) { Vector(.095f, .29f, .15f, Light); }
+					else { Vector(0.f, 0.5f, 0.f, Light); }
 					Vector(0.f, 0.f, 0.f, Angle);
 					CreateEffectFpsChecked(MODEL_SKILL_INFERNO, o->Position, Angle, Light, 2, o, 30, 0);
 
@@ -12887,8 +12960,9 @@ void MoveEffect(OBJECT* o, int iIndex)
 						Position[1] = o->Position[1] + (rand() % 160 - 100);
 						Position[2] = o->Position[2] + 50;
 
-						Vector(0.1f, 0.5f, 0.1f, Light);
-						CreateParticleFpsChecked(BITMAP_SMOKE, Position, o->Angle, Light, 11, (float)(rand() % 32 + 80) * 0.025f);
+						if (o->SubType == 6) { Vector(.09f, .235f, .13f, Light); }
+						else { Vector(.1f, .5f, .1f, Light); }
+						CreateParticleFpsChecked(BITMAP_SMOKE, Position, o->Angle, Light, 11, (float)(rand() % 32 + 80) * (o->SubType == 6 ? .014f : .025f));
 					}
 
 					if (o->SubType != 7 && o->SubType != 8)
@@ -12979,16 +13053,17 @@ void MoveEffect(OBJECT* o, int iIndex)
 				o->HiddenMesh = 0;
 				o->BlendMeshLight = 0.f;
 			}
-			else if (o->SubType == 0)
-				o->BlendMeshLight = (float)(rand() % 4 + 4) * 0.1f;
-			else if (o->SubType == 6 || o->SubType == 7)
-				o->BlendMeshLight = (float)(rand() % 4 + 4) * 0.1f;
+			else if (o->SubType == 0 || o->SubType == 7)
+				o->BlendMeshLight = .55f + .15f * sinf(o->LifeTime._runvalue * .64f + float(iIndex % 43));
+			else if (o->SubType == 6)
+				o->BlendMeshLight = .36f + .04f * sinf(o->LifeTime._runvalue * .32f);
 			else
 				o->BlendMeshLight = 0.f;
 
 			if (o->SubType == 6 || o->SubType == 7 || o->SubType == 8)
 			{
-				Vector(Luminosity * 0.1f, Luminosity * 1.f, Luminosity * 0.f, Light);
+				if (o->SubType == 6) { Vector(.026f, .075f, .041f, Light); }
+				else { Vector(Luminosity * .1f, Luminosity, 0.f, Light); }
 			}
 			else
 			{
@@ -13007,21 +13082,44 @@ void MoveEffect(OBJECT* o, int iIndex)
 			}
 			else if (o->SubType != 3)
 			{
-				CreateParticleSync(BITMAP_FIRE, o->Position, o->Angle, Light, 5);
+				const float heat = fminf(1.f, o->LifeTime._runvalue / 8.f);
+				if (o->SubType != 8)
+					Vector(heat, .74f * heat, .48f * heat, Light);
+				CreateParticleSync(BITMAP_FIRE, o->Position, o->Angle, Light, 5, o->SubType == 8 ? 1.f : .85f);
 			}
 			else
 			{
 				vec3_t Pos;
 				vec3_t vRot;
 				GetMagicScrew(iIndex * 5371, vRot);
-				VectorScale(vRot, timepow(50.f), vRot);
+				VectorScale(vRot, 6.f, vRot);
 				VectorCopy(o->Position, Pos);
 				VectorAdd(Pos, vRot, Pos);
 
-				Vector(0.0f, 0.0f, 0.0f, Angle);
-				Vector(1.0f, 1.0f, 1.0f, Light);
-				CreateParticleSync(BITMAP_FIRE, Pos, Angle, Light, 8, o->Scale * 2.5f);
-				CreateSprite(BITMAP_SHINY + 1, Pos, o->Scale * 3.0f, Light, NULL, (float)(rand() % 360));
+				Vector(0.f, 0.f, 0.f, Angle);
+				const float remaining = o->LifeTime._runvalue;
+				const float intensity = .82f * WizardVisual::Ramp(remaining / 12.f) *
+					    (.96f + .04f * sinf(remaining * .28f));
+				Vector(intensity, .69f * intensity, .38f * intensity, Light);
+				// Fill gaps between consecutive fireball samples without moving the projectile.
+				if (o->SubType == 1)
+				{
+				    vec3_t step;
+				    VectorSubtract(o->Position, o->EyeLeft, step);
+				    const float span2 = DotProduct(step, step);
+				    if (span2 > 28.f * 28.f && span2 < 140.f * 140.f)
+				    {
+				        vec3_t trail, tint;
+				        VectorScale(Light, .42f, tint);
+				        Vector(o->EyeLeft[0] + .5f * step[0], o->EyeLeft[1] + .5f * step[1],
+				               o->EyeLeft[2] + .5f * step[2], trail);
+				        CreateSprite(BITMAP_FIRE + 1, trail, o->Scale * 1.52f, tint, NULL, o->Angle[2]);
+				    }
+				    VectorCopy(o->Position, o->EyeLeft);
+				}
+				CreateParticleSync(BITMAP_FIRE, Pos, Angle, Light, 8, o->Scale * 1.65f);
+				CreateSprite(BITMAP_FIRE + 1, Pos, o->Scale * 1.84f, Light, NULL,
+					o->Angle[2] + remaining * 2.f);
 			}
 
 			if (o->SubType == 1)
@@ -13280,36 +13378,35 @@ void MoveEffect(OBJECT* o, int iIndex)
 	case MODEL_BLIZZARD:
 		if (o->SubType == 0)
 		{
-			o->Position[0] = o->StartPosition[0] + sinf((rand() % 1000) * 0.01f) * 10.f;
-			o->Position[1] = o->StartPosition[1] + sinf((rand() % 1000) * 0.01f) * 10.f;
-			o->Position[2] += timefac(o->Gravity);
-			o->Gravity -= timefac(rand() % 5);
-
+			const float drift = o->Velocity * .0174533f + o->LifeTime._runvalue * .18f;
 			o->StartPosition[0] -= timefac(10.f);
+			o->Position[0] = o->StartPosition[0] + sinf(drift) * 8.f;
+			o->Position[1] = o->StartPosition[1] + cosf(drift) * 8.f;
+			o->Position[2] += timefac(o->Gravity);
+			o->Gravity -= timefac(2.f);
 
-			CreateParticleSync(BITMAP_SMOKE, o->Position, o->Angle, Light, 0, 1.5f);
-			if ((rand() % 2) == 0)
-			{
-				CreateParticleSync(BITMAP_ENERGY, o->Position, o->Angle, Light, 1, 0.5f);
-			}
-			else
-			{
-				CreateParticleSync(BITMAP_FIRE + 2, o->Position, o->Angle, Light, 7, o->Scale);
-			}
+			// Keep fade progress independent from the brightness written to Light below.
+			const float brightness = .74f * WizardVisual::Ramp((o->StartPosition[2] - o->Position[2]) / 240.f);
+			Vector(.60f * brightness, .82f * brightness, brightness, o->Light);
 
-			o->Light[0] += timefac(0.1f);
-			o->Light[1] = o->Light[0];
-			o->Light[2] = o->Light[0];
-			CreateSprite(BITMAP_SHINY + 1, o->Position, (float)(rand() % 4 + 4) * 0.2f, o->Light, o, (float)(rand() % 360));
-			CreateSprite(BITMAP_LIGHT, o->Position, 1.f, o->Light, o, (float)(rand() % 360));
+			if (o->LifeTime.duration(2))
+			{
+				vec3_t frostLight;
+				Vector(.35f * brightness, .61f * brightness, .85f * brightness, frostLight);
+				CreateParticleSync(BITMAP_SMOKE, o->Position, o->Angle, frostLight, 0, .73f);
+			}
+			const float rotation = o->Velocity + o->LifeTime._runvalue * 6.f;
+			CreateSprite(BITMAP_SHINY + 1, o->Position, .64f, o->Light, o, rotation);
+			CreateSprite(BITMAP_LIGHT, o->Position, .70f, o->Light, o);
 
 			Height = RequestTerrainHeight(o->Position[0], o->Position[1]);
 			if (o->Position[2] < Height)
 			{
-				Vector(0.24f, 0.28f, 0.8f, Light);
+				Vector(.16f, .31f, .51f, Light);
+				AddTerrainLight(o->Position[0], o->Position[1], Light, 2, PrimaryTerrainLight);
 				VectorCopy(o->Position, Position);
-				Position[2] += (50.f);
-				CreateParticleFpsChecked(BITMAP_SMOKE, Position, o->Angle, Light, 11, (float)(rand() % 32 + 80) * 0.025f);
+				Position[2] = Height + 45.f;
+				CreateParticleSync(BITMAP_SMOKE, Position, o->Angle, Light, 11, .85f);
 
 				if ((rand() % 5) == 0)
 				{
@@ -13329,8 +13426,9 @@ void MoveEffect(OBJECT* o, int iIndex)
 		}
 		else if (o->SubType == 2)
 		{
-			o->Position[0] = o->StartPosition[0] + sinf((rand() % 1000) * 0.01f) * 50.f;
-			o->Position[1] = o->StartPosition[1] + sinf((rand() % 1000) * 0.01f) * 50.f;
+			const float phase = o->Velocity * .0174533f + float(o->LifeTime._runvalue) * .28f;
+			o->Position[0] = o->StartPosition[0] + sinf(phase) * 50.f;
+			o->Position[1] = o->StartPosition[1] + cosf(phase * 1.17f) * 50.f;
 			o->Position[2] += timefac(o->Gravity);
 			o->Gravity -= timefac(rand() % 5);
 			o->StartPosition[0] -= timefac(10.f);
@@ -13343,11 +13441,11 @@ void MoveEffect(OBJECT* o, int iIndex)
 					CreateParticleSync(BITMAP_FIRE + 2, o->Position, o->Angle, Light, 7, o->Scale);
 				}
 
-				o->Light[0] += timefac(0.1f);
+				o->Light[0] = fminf(1.f, o->Light[0] + timefac(0.1f));
 				o->Light[1] = o->Light[0];
 				o->Light[2] = o->Light[0];
-				CreateSprite(BITMAP_SHINY + 1, o->Position, (float)(rand() % 4 + 4) * 0.2f, o->Light, o, (float)(rand() % 360));
-				CreateSprite(BITMAP_LIGHT, o->Position, 1.f, o->Light, o, (float)(rand() % 360));
+				CreateSprite(BITMAP_SHINY + 1, o->Position, 1.10f + .22f * sinf(phase * 2.f), o->Light, o, o->Velocity + float(o->LifeTime._runvalue) * 7.f);
+				CreateSprite(BITMAP_LIGHT, o->Position, 1.f, o->Light, o, o->Velocity + float(o->LifeTime._runvalue) * 7.f);
 			}
 		}
 		break;
@@ -14072,7 +14170,7 @@ void MoveEffect(OBJECT* o, int iIndex)
 		break;
 
 	case MODEL_CUNDUN_DRAGON_HEAD:
-		o->Angle[2] += timefac(10 + rand() % 10);
+		o->Angle[2] += timefac(14.5f);
 
 		if (o->Position[2] > 300 && o->Position[2] < 600)
 		{
@@ -14089,9 +14187,10 @@ void MoveEffect(OBJECT* o, int iIndex)
 		}
 		break;
 	case MODEL_CUNDUN_PHOENIX:
-		if (o->LifeTime < 5)
+		if (o->LifeTime < 8)
 		{
-			o->Alpha = o->LifeTime._runvalue * 0.2f;
+			const float remaining = fmaxf(0.f, o->LifeTime._runvalue / 8.f);
+			o->Alpha = remaining * remaining * (3.f - 2.f * remaining);
 		}
 		break;
 	case MODEL_CUNDUN_GHOST:
@@ -14151,8 +14250,9 @@ void MoveEffect(OBJECT* o, int iIndex)
 	case MODEL_CUNDUN_SKILL:
 		if (o->SubType == 0)
 		{
-			if (o->LifeTime == (30))
+			if (o->Skill == 0)
 			{
+                o->Skill = 1;
 				for (int i = 0; i < 10; ++i)
 				{
 					vec3_t Angle;
@@ -14166,20 +14266,21 @@ void MoveEffect(OBJECT* o, int iIndex)
 			vec3_t Angle;
 			Angle[0] = 0;
 			Angle[1] = 0;
-			if (o->LifeTime == (30))
+			if (o->Skill == 0)
 			{
-				for (int i = 0; i < 20; ++i)
+                o->Skill = 1;
+				for (int i = 0; i < 12; ++i)
 				{
-					Angle[2] = (float)(o->PKKey * 30);
+					Angle[2] = o->Angle[2] + i * 30.f;
 					CreateEffectFpsChecked(MODEL_CUNDUN_DRAGON_HEAD, o->Position, Angle, o->Light);
 				}
 			}
-			if (o->PKKey > 5 && o->PKKey < 10)
-			{
-				Angle[2] = (float)(o->PKKey * 30);
-				CreateEffectFpsChecked(MODEL_CUNDUN_DRAGON_HEAD, o->Position, Angle, o->Light);
-			}
-			++o->PKKey;
+            int nextTick = o->PKKey < 1 ? 1 : o->PKKey;
+            KundunVisualSchedule::Sweep(o->LifeTime._runvalue,nextTick,[&](int tick){
+                Angle[2] = o->Angle[2] + tick * 30.f;
+                CreateEffectFpsChecked(MODEL_CUNDUN_DRAGON_HEAD, o->Position, Angle, o->Light);
+            });
+            o->PKKey = nextTick;
 		}
 		else if (o->SubType == 2)
 		{
@@ -15841,8 +15942,7 @@ void MoveEffect(OBJECT* o, int iIndex)
 
 						if (i % 2 == 0)
 						{
-							CreateParticleSync(BITMAP_FLAME, StartPos, pObject->Angle, vLight, 0, 0.55f);
-							CreateParticleSync(BITMAP_FLAME, EndPos, pObject->Angle, vLight, 0, 0.4f);
+							CreateParticleSync(BITMAP_FLAME, EndPos, pObject->Angle, vLight, 0, .49f);
 						}
 					}
 
@@ -19049,6 +19149,19 @@ void RenderEffects(bool bRenderBlendMesh)
 	const int iSkillEnd = g_SkillEffects.GetActiveEnd();
 	const int iEffectSize = iRegularEnd + iSkillEnd;
 	const int adaptiveStride = GetAdaptiveEffectRenderStride(iEffectSize);
+	const DWORD profileTick = GetTickCount();
+	static DWORD lastEffectSample = 0;
+	static const bool profileEnabled = GetPrivateProfileIntA("Renderer", "Stats", 0, ".\\config.ini") != 0;
+	const bool sample = profileEnabled && SceneFlag == MAIN_SCENE && !bRenderBlendMesh &&
+		(iEffectSize >= 24) && (profileTick - lastEffectSample >= 500);
+	if (sample)
+		lastEffectSample = profileTick;
+
+	double slowestMs = 0.0;
+	double totalMs = 0.0;
+	int slowestType = -1;
+	int slowestSubType = -1;
+	int rendered = 0;
 
 	for (int i = 0; i < iEffectSize; ++i)
 	{
@@ -19070,7 +19183,7 @@ void RenderEffects(bool bRenderBlendMesh)
 			// duplicated decoration; filtering skill slots caused remote Fire Slash,
 			// Twist Slash and DL effects to render only in part.
 			if (!loginDragon && adaptiveStride > 1 && i < iRegularEnd && IsRemoteOwnedEffect(o) &&
-				!IsProtectedSkillEffect(o) &&
+				!IsProtectedSkillEffect(o->Type) &&
 				(i % adaptiveStride) != 0)
 			{
 				continue;
@@ -19096,6 +19209,7 @@ void RenderEffects(bool bRenderBlendMesh)
 						continue;
 				}
 
+                const auto effectStart = sample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 SkillVisualColor::ScopedColor vividColor(o->Light,
                     SkillVisualColor::EffectPalette(o->Type, o->SubType));
 
@@ -19335,48 +19449,55 @@ void RenderEffects(bool bRenderBlendMesh)
 					break;
 				case MODEL_ARROW_HOLY:
 					break;
-				case BITMAP_BOSS_LASER:
-				case BITMAP_BOSS_LASER + 1:
-				case BITMAP_BOSS_LASER + 2:
-				{
-					vec3_t Position;
-					VectorCopy(o->Position, Position);
-					for (int j = 0; j < 20; j++)
-					{
-						if (o->SubType == 1)
-						{
-							o->Angle[2] -= (0.1f);
-							Vector(1.0f, 1.0f, 1.0f, o->Light);
-							CreateSprite(BITMAP_FIRE + 1, Position, o->Scale, o->Light, o, o->Angle[2]);
-							EnableAlphaBlend();
-							Vector(0.2f, 0.0f, 0.0f, o->Light);
-							RenderTerrainAlphaBitmap(BITMAP_SMOKE, Position[0], Position[1], 4.0f, 4.0f, o->Light, -o->Angle[2]);
-							DisableAlphaBlend();
-						}
-						else if (o->SubType == 2)
-						{
-							Vector(0.0f, 0.2f, 1.f, o->Light);
-							o->Angle[2] -= (0.1f);
-							CreateSprite(BITMAP_FIRE + 1, Position, o->Scale, o->Light, o, o->Angle[2]);
-						}
-						else
-							CreateSprite(BITMAP_SPARK + 1, Position, o->Scale, o->Light, o);
-
-
-						VectorAdd(Position, o->Direction, Position);
-
-						if (battleCastle::IsBattleCastleStart())
-						{
-							DWORD att = TERRAIN_ATTRIBUTE(Position[0], Position[1]);
-							if ((att & TW_NOATTACKZONE) == TW_NOATTACKZONE)
-							{
-								return;
-							}
-						}
-						AddTerrainLight(Position[0], Position[1], o->Light, 2, PrimaryTerrainLight);
-					}
-				}
-				break;
+                case BITMAP_BOSS_LASER:
+                case BITMAP_BOSS_LASER+1:
+                case BITMAP_BOSS_LASER+2:
+                {
+                    vec3_t Position;VectorCopy(o->Position,Position);
+                    vec3_t beamLight;VectorCopy(o->Light,beamLight);
+                    const bool flameBeam=o->SubType==1||o->SubType==2;
+                    float gain=1.f;
+                    if(flameBeam){
+                        BITMAP_t* bitmap=Bitmaps.GetTexture(BITMAP_FIRE+1);
+                        const float spacing=sqrtf(o->Direction[0]*o->Direction[0]+o->Direction[1]*o->Direction[1]+o->Direction[2]*o->Direction[2]);
+                        gain=BossBeamVisual::OverlapGain(bitmap->Width*o->Scale,spacing,20);
+                        if(o->SubType==1)Vector(gain,gain,gain,beamLight);
+                        else Vector(0.f,.2f*gain,gain,beamLight);
+                    }
+                    for(int j=0;j<20;++j){
+                        if(flameBeam){
+                            const float rotation=BossBeamVisual::Rotation(o->Angle[2],o->LifeTime._runvalue,o->SubType==2?35.:20.,j);
+                            float scale = o->Scale;
+                            if (o->SubType == 1)
+                            {
+                                const float remaining = o->LifeTime._runvalue;
+                                const float fade = fminf(1.f, remaining / 5.f);
+                                const float ripple = sinf(remaining * .55f + j * .63f);
+                                const float tail = 1.f - .53f * j / 19.f;
+                                const float heat = gain * fade * tail * (1.06f + .16f * ripple);
+                                scale *= .73f + .24f * j / 19.f + .07f * ripple;
+                                Vector(heat, .79f * heat, .49f * heat, beamLight);
+                            }
+                            CreateSprite(BITMAP_FIRE + 1, Position, scale, beamLight, o, rotation);
+                        }else CreateSprite(BITMAP_SPARK+1,Position,o->Scale,beamLight,o);
+                        VectorAdd(Position,o->Direction,Position);
+                        if(battleCastle::IsBattleCastleStart()){
+                            DWORD att=TERRAIN_ATTRIBUTE(Position[0],Position[1]);
+                            if((att&TW_NOATTACKZONE)==TW_NOATTACKZONE)return;
+                        }
+                        if (o->SubType == 1)
+                        {
+                            if (j % 4 == 0)
+                            {
+                                vec3_t groundLight;
+                                Vector(.35f * beamLight[0], .13f * beamLight[0], .03f * beamLight[0], groundLight);
+                                AddTerrainLight(Position[0], Position[1], groundLight, 2, PrimaryTerrainLight);
+                            }
+                        }
+                        else AddTerrainLight(Position[0],Position[1],beamLight,2,PrimaryTerrainLight);
+                    }
+                }
+                break;
 
 				case MODEL_GATE:
 				case MODEL_GATE + 1:
@@ -20009,7 +20130,29 @@ void RenderEffects(bool bRenderBlendMesh)
 					}
 					break;
 				}
+				if (sample)
+				{
+					const double ms = std::chrono::duration<double, std::milli>(
+						std::chrono::steady_clock::now() - effectStart).count();
+					++rendered;
+					totalMs += ms;
+					if (ms > slowestMs)
+					{
+						slowestMs = ms;
+						slowestType = o->Type;
+						slowestSubType = o->SubType;
+					}
+				}
 			}
+		}
+	}
+	if (sample && totalMs >= 3.0)
+	{
+		if (FILE* log = std::fopen("CombatEffectSpikes.log", "a"))
+		{
+			std::fprintf(log, "Time=%lu World=%d Rendered=%d TotalMs=%.3f SlowestType=%d SlowestSubType=%d SlowestMs=%.3f\n",
+				profileTick, World, rendered, totalMs, slowestType, slowestSubType, slowestMs);
+			std::fclose(log);
 		}
 	}
 }
@@ -20069,20 +20212,21 @@ void RenderEffectShadows()
 		return;
 	}
 
-	int iEffectSize = MAX_EFFECTS + g_SkillEffects.GetActiveEnd();
-
-	for (int i = 0; i < iEffectSize; ++i)
-	{
-		OBJECT* o;
-		if (i < MAX_EFFECTS)
-		{
-			o = &Effects[i];
-		}
-		else
-		{
-			o = g_SkillEffects.GetEffect(i - MAX_EFFECTS);
-		}
-		if (o->Live)
+	const int skillEnd = g_SkillEffects.GetActiveEnd();
+    bool skillPool = false;
+    for (int i = 0; ; ++i)
+    {
+        // This pass can create regular effects. Read the live end as it grows
+        // so an effect created later in the pool can still draw in this frame.
+        if (!skillPool && i >= g_EffectActiveEnd)
+        {
+            skillPool = true;
+            i = 0;
+        }
+        if (skillPool && i >= skillEnd)
+            break;
+        OBJECT* o = skillPool ? g_SkillEffects.GetEffect(i) : &Effects[i];
+        if (o->Live)
 		{
 			if (o->Visible)
 			{

@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -897,6 +897,8 @@
     <ClInclude Include="Renderer\Modern\RenderQueue.h" />
     <ClInclude Include="Renderer\Modern\ShaderManager.h" />
     <ClInclude Include="Renderer\Modern\ShaderProgram.h" />
+    <ClInclude Include="Renderer\Modern\TarkanGround.h" />
+    <ClInclude Include="Renderer\Modern\TarkanSurfaceMesh.h" />
     <ClInclude Include="Renderer\Modern\TextureManager.h" />
     <ClInclude Include="GlobalText.h" />
     <ClInclude Include="GM3rdChangeUp.h" />

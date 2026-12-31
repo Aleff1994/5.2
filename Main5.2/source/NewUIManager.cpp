@@ -659,6 +659,7 @@ bool SEASON3B::CNewUIManager::Render()
 	{
 		if (*vi == m_pRaisedWindowUIObj && (*vi)->IsVisible())
 			continue;
+		if (!(*vi)->IsVisible()) continue;
 		const DWORD objectKey = NeonFindInterfaceKey(m_mapUI, *vi);
 		if (m_pRaisedWindowUIObj != NULL && m_pRaisedWindowUIObj->IsVisible() &&
 			NeonIsAlwaysOnTop(objectKey) && (*vi)->IsVisible())
@@ -750,8 +751,9 @@ bool SEASON3B::CNewUIManager::Render()
 	{
 		for (type_vector_uibase::iterator top = m_vecUI.begin(); top != m_vecUI.end(); ++top)
 		{
+			if (!(*top)->IsVisible()) continue;
 			const DWORD topKey = NeonFindInterfaceKey(m_mapUI, *top);
-			if (!(*top)->IsVisible() || !NeonIsAlwaysOnTop(topKey))
+			if (!NeonIsAlwaysOnTop(topKey))
 				continue;
 			const float topScale = NeonScaleForKey(topKey);
 			NeonBeginRenderScale(topKey, topScale);

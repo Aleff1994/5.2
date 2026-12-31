@@ -1,4 +1,4 @@
-﻿// NewUICommonMessageBox.cpp: implementation of the NewUICommonMessageBox class.
+// NewUICommonMessageBox.cpp: implementation of the NewUICommonMessageBox class.
 //////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
 #include "NewUICommonMessageBox.h"
@@ -34,6 +34,7 @@ extern int DeleteIndex, AppointStatus;
 extern int s_nTargetFireMemberIndex;
 extern int Button_Down;
 extern int BackUp_Key;
+static int s_CrywolfAltarKey = -1;
 extern BYTE m_AltarState[];
 
 extern BYTE Rank;
@@ -380,7 +381,7 @@ bool SEASON3B::CNewUICommonMessageBox::Create(DWORD dwType, float fPriority)
 
 	SetAddCallbackFunc();
 
-	x = (SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2);
+	x = static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f);
 	y = 100;
 	width = MSGBOX_WIDTH;
 	height = MSGBOX_TOP_HEIGHT + MSGBOX_BOTTOM_HEIGHT;
@@ -400,7 +401,7 @@ bool SEASON3B::CNewUICommonMessageBox::Create(DWORD dwType, const type_string& s
 
 	SetAddCallbackFunc();
 
-	x = (SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2);
+	x = static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f);
 	y = 100;
 	width = MSGBOX_WIDTH;
 	height = MSGBOX_TOP_HEIGHT + MSGBOX_BOTTOM_HEIGHT;
@@ -749,7 +750,7 @@ bool SEASON3B::CNewUI3DItemCommonMsgBox::Create(DWORD dwType, float fPriority)
 
 	SetAddCallbackFunc();
 
-	x = (SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2);
+	x = static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f);
 	y = 100;
 	width = MSGBOX_WIDTH;
 	height = MSGBOX_TOP_HEIGHT + MSGBOX_MIDDLE_HEIGHT + MSGBOX_BOTTOM_HEIGHT;
@@ -773,7 +774,7 @@ bool SEASON3B::CNewUI3DItemCommonMsgBox::Create(DWORD dwType, const type_string&
 	m_dwType = dwType;
 	SetAddCallbackFunc();
 
-	x = (SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2);
+	x = static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f);
 	y = 100;
 	width = MSGBOX_WIDTH;
 	height = MSGBOX_TOP_HEIGHT + MSGBOX_MIDDLE_HEIGHT + MSGBOX_BOTTOM_HEIGHT;
@@ -1229,7 +1230,7 @@ bool SEASON3B::CMapEnterWerwolfMsgBoxLayout::SetLayout()
 	if (false == pMsgBox->Create(MSGBOX_COMMON_TYPE_OKCANCEL))
 		return false;
 
-	pMsgBox->SetPos((SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2), 50);
+	pMsgBox->SetPos(static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f), 50);
 	pMsgBox->AddMsg(GlobalText[1658], RGBA(254, 176, 72, 255), MSGBOX_FONT_BOLD);
 	pMsgBox->AddMsg(" ");
 	pMsgBox->AddMsg(GlobalText[1659], RGBA(170, 218, 146, 255));
@@ -1278,7 +1279,7 @@ bool CMapEnterGateKeeperMsgBoxLayout::SetLayout()
 	if (false == pMsgBox->Create(MSGBOX_COMMON_TYPE_OKCANCEL))
 		return false;
 
-	pMsgBox->SetPos((SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2), 50);
+	pMsgBox->SetPos(static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f), 50);
 	pMsgBox->AddMsg(GlobalText[1662], 0xFF49B0FF, MSGBOX_FONT_BOLD);
 	pMsgBox->AddMsg(" ");
 	pMsgBox->AddMsg(GlobalText[1663], 0xFF61F191);
@@ -2034,7 +2035,7 @@ bool  SEASON3B::CLuckyItemMsgBoxLayout::SetLayout()
 	if (false == pMsgBox->Create(MSGBOX_COMMON_TYPE_OKCANCEL))
 		return false;
 
-	// ¾ÆÀÌÅÛ Á¦¸ñ
+	// ������ ����
 	int				nTextIndex[10] = { 0, };
 	eLUCKYITEMTYPE	eAct = g_pLuckyItemWnd->GetAct();
 
@@ -2691,19 +2692,19 @@ bool SEASON3B::CUseFruitMsgBoxLayout::SetLayout()
 		switch ((pItem->Level >> 3) & 15)
 		{
 		case 0:
-			unicode::_sprintf(strName, "%s", GlobalText[168]); //Năng lượng
+			unicode::_sprintf(strName, "%s", GlobalText[168]); //Nang lu?ng
 			break;
 		case 1:
-			unicode::_sprintf(strName, "%s", GlobalText[169]); //Thể lực
+			unicode::_sprintf(strName, "%s", GlobalText[169]); //Th? l?c
 			break;
 		case 2:
-			unicode::_sprintf(strName, "%s", GlobalText[167]); //Nhanh nhẹn
+			unicode::_sprintf(strName, "%s", GlobalText[167]); //Nhanh nh?n
 			break;
 		case 3:
-			unicode::_sprintf(strName, "%s", GlobalText[166]); //Sức mạnh
+			unicode::_sprintf(strName, "%s", GlobalText[166]); //S?c m?nh
 			break;
 		case 4:
-			unicode::_sprintf(strName, "%s", GlobalText[1900]); //Mệnh Lệnh
+			unicode::_sprintf(strName, "%s", GlobalText[1900]); //M?nh L?nh
 			break;
 		}
 	}
@@ -3415,20 +3416,20 @@ bool SEASON3B::CCry_Wolf_Get_Temple::SetLayout()
 		return false;
 
 	char szText[256];
-	CHARACTER* pCharacter = gmCharacters->GetCharacter(FindCharacterIndex(TargetNpc));
+	// TargetNpc is already the viewport slot. The server expects the object's key.
+	CHARACTER* pCharacter = gmCharacters->GetCharacter(TargetNpc);
+	if (!pCharacter || !pCharacter->Object.Live || pCharacter->Object.Type < MODEL_CRYWOLF_ALTAR1
+		|| pCharacter->Object.Type > MODEL_CRYWOLF_ALTAR5)
+		return false;
 
-	if (pCharacter)
-	{
-		BackUp_Key = pCharacter->Key;
-		int Num = pCharacter->Object.Type - MODEL_CRYWOLF_ALTAR1;
-		BYTE State = (m_AltarState[Num] & 0x0f);
-		unicode::_sprintf(szText, GlobalText[2006], State);
-		pMsgBox->AddMsg(szText);
-		pMsgBox->AddMsg(GlobalText[2007]);
-		BackUp_Key = pCharacter->Key;
-		pMsgBox->AddCallbackFunc(CCry_Wolf_Get_Temple::OkBtnDown, MSGBOX_EVENT_USER_COMMON_OK);
-		pMsgBox->AddCallbackFunc(CCry_Wolf_Get_Temple::CancelBtnDown, MSGBOX_EVENT_USER_COMMON_CANCEL);
-	}
+	const int Num = pCharacter->Object.Type - MODEL_CRYWOLF_ALTAR1;
+	BYTE State = (m_AltarState[Num] & 0x0f);
+	unicode::_sprintf(szText, GlobalText[2006], State);
+	pMsgBox->AddMsg(szText);
+	pMsgBox->AddMsg(GlobalText[2007]);
+	s_CrywolfAltarKey = pCharacter->Key;
+	pMsgBox->AddCallbackFunc(CCry_Wolf_Get_Temple::OkBtnDown, MSGBOX_EVENT_USER_COMMON_OK);
+	pMsgBox->AddCallbackFunc(CCry_Wolf_Get_Temple::CancelBtnDown, MSGBOX_EVENT_USER_COMMON_CANCEL);
 	return true;
 }
 
@@ -3451,7 +3452,7 @@ CALLBACK_RESULT SEASON3B::CCry_Wolf_Get_Temple::OkBtnDown(class CNewUIMessageBox
 	else
 	{
 		Button_Down = 2;
-		SendRequestCrywolfAltarContract(BackUp_Key);
+		SendRequestCrywolfAltarContract(s_CrywolfAltarKey);
 	}
 
 	PlayBuffer(SOUND_CLICK01);
@@ -3911,7 +3912,7 @@ bool SEASON3B::CTradeCoinMsgBoxLayout::Create(DWORD dwType, const type_string& s
 
 	SetAddCallbackFunc();
 
-	x = (SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2);
+	x = static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f);
 	y = 100;
 	width = MSGBOX_WIDTH;
 #if MAIN_UPDATE > 303

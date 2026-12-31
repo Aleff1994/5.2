@@ -70,7 +70,15 @@ void RenderPoints(BYTE byRenderOneMore)
 
 			if (o->SubType == 0)
 			{
-				RenderNumber(o->Position, o->Type, o->Angle, o->Gravity * (0.4f), o->Scale);
+				float renderScale = o->Scale;
+				// Briefly enlarge the hit before settling into the original rise.
+				if (o->bEnableMove && o->Type > 0)
+				{
+					const float progress = fminf(1.f, fmaxf(0.f, 1.f - o->Gravity / 10.f));
+					const float impact = fmaxf(0.f, 1.f - progress / 0.24f);
+					renderScale *= 1.f + 0.45f * impact * impact;
+				}
+				RenderNumber(o->Position, o->Type, o->Angle, o->Gravity * (0.4f), renderScale);
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 #include "TextClien.h"
 #include "CGMProtect.h"
 #include "UIControls.h"
@@ -88,11 +88,22 @@ bool SEASON3B::CNewUIReconnect::Render()
 	return true;
 }
 
+namespace
+{
+	DWORD ReconnectWindowMs()
+	{
+		static const DWORD configured = GetPrivateProfileIntA(
+			"Renderer", "ReconnectTime", gmProtect->ReconnectTime, ".\\config.ini");
+		// Older MainInfo files use 1 as the enable flag.
+		return configured == 1 ? 120000u : configured;
+	}
+}
+
 bool SEASON3B::CNewUIReconnect::Update()
 {
 	if (SceneFlag == MAIN_SCENE)
 	{
-		if (gmProtect->ReconnectTime > 0)
+		if (ReconnectWindowMs() > 0)
 		{
 			if (GetReconnectStatus() != RECONNECT_STATUS_RECONNECT && IsVisible())
 			{
@@ -189,23 +200,19 @@ void SEASON3B::CNewUIReconnect::RenderText()
 
 void SEASON3B::CNewUIReconnect::ReconnectOnCloseSocket()
 {
-	if (gmProtect->ReconnectTime > 0)
+	if (!ReconnectWindowMs() || SceneFlag != MAIN_SCENE ||
+		ReconnectStatus == RECONNECT_STATUS_DISCONNECT || !GameServerPort || !GameServerAddress[0])
+		return;
+
+	if (ReconnectStatus != RECONNECT_STATUS_RECONNECT)
 	{
-		if (SceneFlag == MAIN_SCENE && ReconnectStatus != RECONNECT_STATUS_DISCONNECT)
-		{
-			ReconnectSetInfo(RECONNECT_STATUS_RECONNECT, RECONNECT_PROGRESS_NONE, 30000, gmProtect->ReconnectTime);//gProtect.m_MainInfo.ReconnectTime);
-
-			ReconnectAuthSend = 0;
-
-			ReconnectHelperOn = gmAIController->IsRunning();
-
-			ReconnectViewportDestroy();
-
-			PartyNumber = 0;
-
-			memcpy(ReconnectName, CharacterAttribute->Name, sizeof(ReconnectName));
-		}
+		ReconnectHelperOn = gmAIController->IsRunning();
+		ReconnectViewportDestroy();
+		PartyNumber = 0;
+		memcpy(ReconnectName, CharacterAttribute->Name, sizeof(ReconnectName));
 	}
+	ReconnectAuthSend = 0;
+	ReconnectSetInfo(RECONNECT_STATUS_RECONNECT, RECONNECT_PROGRESS_NONE, 2000, ReconnectWindowMs());
 }
 
 void SEASON3B::CNewUIReconnect::ReconnectOnMapServerMove(char* address, WORD port)
@@ -259,7 +266,7 @@ void SEASON3B::CNewUIReconnect::ReconnectOnConnectAccount(BYTE Value)
 			{
 				if (Value == 3)
 				{
-					ReconnectSetInfo(RECONNECT_STATUS_RECONNECT, RECONNECT_PROGRESS_CONNECTED, 10000, 30000);
+					ReconnectSetInfo(RECONNECT_STATUS_RECONNECT, RECONNECT_PROGRESS_CONNECTED, 1000, 30000);
 					ReconnectAuthSend = 0;
 				}
 				else
@@ -276,7 +283,8 @@ void SEASON3B::CNewUIReconnect::ReconnectOnCloseClient(BYTE Value)
 {
 	if (ReconnectStatus != RECONNECT_STATUS_RECONNECT)
 	{
-		if (Value == 0 || Value == 2)
+		// Result 3 is an intentional logout for offline combat.
+		if (Value == 0 || Value == 2 || Value == 3)
 		{
 			ReconnectSetInfo(RECONNECT_STATUS_DISCONNECT, RECONNECT_PROGRESS_NONE, 0, 0);
 		}
@@ -386,25 +394,27 @@ void SEASON3B::CNewUIReconnect::ReconnecGameServerLoad()
 	{
 		g_bGameServerConnected = 1;
 
-		ReconnectSetInfo(RECONNECT_STATUS_RECONNECT, RECONNECT_PROGRESS_CONNECTED, 10000, 30000);
+		ReconnectSetInfo(RECONNECT_STATUS_RECONNECT, RECONNECT_PROGRESS_CONNECTED, 1000, 30000);
 	}
 }
 
 void SEASON3B::CNewUIReconnect::ReconnectSetInfo(DWORD status, DWORD progress, DWORD CurWait, DWORD MaxWait)
 {
-	if (gmProtect->ReconnectTime > 0)
+	if (ReconnectWindowMs() > 0)
 	{
+		const bool continuing = ReconnectStatus == RECONNECT_STATUS_RECONNECT && status == RECONNECT_STATUS_RECONNECT;
 		ReconnectStatus = status;
 
 		ReconnectProgress = progress;
 
 		ReconnectCurTime = GetTickCount();
 
-		ReconnectMaxTime = GetTickCount();
-
+		if (!continuing)
+		{
+			ReconnectMaxTime = ReconnectCurTime;
+			ReconnectMaxWait = MaxWait;
+		}
 		ReconnectCurWait = CurWait;
-
-		ReconnectMaxWait = MaxWait;
 
 		ReconnectAuthSend = ((status == RECONNECT_STATUS_NONE) ? 0 : ReconnectAuthSend);
 
@@ -424,7 +434,7 @@ void SEASON3B::CNewUIReconnect::ReconnecGameServerAuth()
 
 BOOL SEASON3B::CNewUIReconnect::ReconnectCreateConnection(char* address, WORD port)
 {
-	if (gmProtect->ReconnectTime > 0)
+	if (ReconnectWindowMs() > 0)
 	{
 		if (PORT_RANGE(port) != 0 && GameServerAddress != address)
 		{

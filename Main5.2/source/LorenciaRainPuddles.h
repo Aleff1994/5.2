@@ -56,7 +56,7 @@ namespace LorenciaRainPuddles
         if (!foot && now - s.rainTick < 120) return;
         const int slot = foot ? 6 + (s.footSlot++ % 2) : s.rainSlot++ % 6;
         Ripple& r = s.ripples[slot];
-        r.x = x; r.y = y; r.power = foot ? 0.24f : 0.10f; r.born = now;
+        r.x = x; r.y = y; r.power = foot ? 0.24f : 0.18f; r.born = now;
         if (!foot) s.rainTick = now;
     }
     inline void Candidate(int tx, int ty)
@@ -95,8 +95,8 @@ namespace LorenciaRainPuddles
         const float dt = s.tick == 0 ? 0.f : fminf((now - s.tick) * 0.001f, 0.25f);
         s.tick = now;
         const float rainfall = fminf(1.f, fmaxf(0.f, rain));
-        // Sustained full rain fills in ~35 seconds, dry weather drains in ~3 minutes.
-        s.wetness = fminf(1.f, fmaxf(0.f, s.wetness + dt * (rainfall > 0.02f ? rainfall / 35.f : -1.f / 180.f)));
+        // Sustained full rain fills in ~22 seconds, dry weather drains in ~3 minutes.
+        s.wetness = fminf(1.f, fmaxf(0.f, s.wetness + dt * (rainfall > 0.02f ? rainfall / 22.f : -1.f / 180.f)));
         const float hx = Hero->Object.Position[0], hy = Hero->Object.Position[1];
         const int tx = (int)floorf(hx / TERRAIN_SCALE), ty = (int)floorf(hy / TERRAIN_SCALE);
         if (s.wetness >= 0.06f && (s.count == 0 || tx != s.tileX || ty != s.tileY) && now - s.placementTick >= 500)

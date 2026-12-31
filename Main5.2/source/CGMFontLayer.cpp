@@ -1,6 +1,9 @@
 #include "stdafx.h"
+#include "ThinTextOutline.h"
+#include "Look2MatrixSettings.h"
 #include "UIControls.h"
 #include "CGMFontLayer.h"
+#include "CGMProtect.h"
 #include "MultiLanguage.h"
 #include "./Utilities/Log/muConsoleDebug.h"
 
@@ -347,6 +350,11 @@ void CGMFontLayer::runtime_font_property(HFONT hFont, int PixelSize)
 	bool font_korean = GetPrivateProfileInt("SettingsFont", "font-korean", 0, ".\\config.ini");
 
 	bool font_chinase = GetPrivateProfileInt("SettingsFont", "font-chinase", 0, ".\\config.ini");
+	if (Look2Matrix::Active())
+	{
+		font_korean = Look2Matrix::Current().fontKorean;
+		font_chinase = Look2Matrix::Current().fontChinese;
+	}
 
 	HDC hdc = GetDC(NULL);
 
@@ -527,7 +535,15 @@ void CGMFontLayer::runtime_render_map(int pen_x, int pen_y, int RealTextX, int R
 		glEnable(GL_LINE_SMOOTH);
 		glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
 
-		if (background)
+		if (SceneFlag == MAIN_SCENE || ThinTextOutline::Active())
+		{
+			ThinTextOutline::DrawBorder([&](int dx, int dy) {
+				RenderBitmap(-((int)BitmapFontIndex), pen_x + dx, pen_y + dy, RealTextX, RealTextY,
+					0.0, 0.0, Width / LIMIT_WIDTH, Height / LIMIT_HEIGHT, false, false);
+			});
+			glColor4ub(GetRed(dwTextColor), GetGreen(dwTextColor), GetBlue(dwTextColor), GetAlpha(dwTextColor));
+		}
+		else if (background)
 		{
 			glColor4f(0.0, 0.0, 0.0, 1.0);
 			RenderBitmap(-((int)BitmapFontIndex), pen_x + 1, pen_y + 1, RealTextX, RealTextY, 0.0, 0.0, Width / LIMIT_WIDTH, Height / LIMIT_HEIGHT, false, false);

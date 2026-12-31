@@ -5,6 +5,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "FrameLoad.h"
 extern float RealRenderFPS;
 #include "ZzzOpenglUtil.h"
 #include "ZzzBMD.h"
@@ -62,18 +63,24 @@ namespace
 		lastRead = tick;
 	}
 
+    bool LostTowerSceneFire(){
+        static DWORD read=0;static bool enabled=true;DWORD now=GetTickCount();
+        if(!read||now-read>=1000){enabled=GetPrivateProfileIntA("FireVisual","LostTowerTrial",1,".\\config.ini")!=0;read=now;}
+        return enabled&&SceneFlag==MAIN_SCENE&&gMapManager->currentMap==WD_4LOSTTOWER;
+    }
     bool SceneFireEnabled()
     {
-        return g_SceneFireEnabled || (g_SceneFireLorenciaTrial &&
+        return LostTowerSceneFire() || g_SceneFireEnabled || (g_SceneFireLorenciaTrial &&
             SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_0LORENCIA);
     }
 
     int SceneFlameType()
     {
         static const bool detailed = GetPrivateProfileIntA("FireVisual", "RealisticLorencia", 0, ".\\config.ini") != 0;
-        BITMAP_t* bitmap = detailed ? Bitmaps.FindTexture(BITMAP_SCENE_FLAME) : NULL;
-        return detailed && bitmap && bitmap->TextureNumber && SceneFlag == MAIN_SCENE &&
-            gMapManager->currentMap == WD_0LORENCIA && SceneFireEnabled() ? BITMAP_SCENE_FLAME : BITMAP_FIRE;
+        const bool lostTower=LostTowerSceneFire();
+        BITMAP_t* bitmap = detailed||lostTower ? Bitmaps.FindTexture(BITMAP_SCENE_FLAME) : NULL;
+        return bitmap && bitmap->TextureNumber && SceneFlag == MAIN_SCENE &&
+            (lostTower||(detailed&&gMapManager->currentMap==WD_0LORENCIA&&SceneFireEnabled())) ? BITMAP_SCENE_FLAME : BITMAP_FIRE;
     }
 
     bool EmitSceneFlame(const vec3_t anchor)
@@ -94,8 +101,8 @@ namespace
         // Smooth temperature variation; no additional sprite or light passes.
         const float heat = 0.5f + 0.5f * sinf(WorldTime * 0.0037f +
             anchor[0] * 0.017f + anchor[1] * 0.011f);
-        Vector(pulse, pulse * (0.62f + heat * 0.18f),
-            pulse * (0.22f + heat * 0.16f), light);
+        Vector(pulse, pulse * (.67f + heat * .12f),
+            pulse * (.31f + heat * .13f), light);
     }
 
 	float SceneFirePulse(const vec3_t position, float& storm)
@@ -107,8 +114,8 @@ namespace
 		GetServerAtmosphereVisual(hour, rain, storm, dust, snow, fog);
 		const float time = WorldTime * 0.001f;
 		const float seed = position[0] * 0.013f + position[1] * 0.019f;
-		const float flame = sinf(time * 5.1f + seed) * 0.65f +
-			sinf(time * 8.3f + seed * 1.7f) * 0.35f;
+		const float flame = sinf(time * 3.9f + seed) * .76f +
+			sinf(time * 6.7f + seed * 1.7f) * .24f;
 		const float daylight = fmaxf(0.0f, 1.0f - fabsf(hour - 12.0f) / 12.0f);
 		const float nightBoost = 1.0f + (1.0f - daylight) * 0.10f;
 		const float rainDim = g_SceneFireRainResponse ?
@@ -203,6 +210,11 @@ void CreateFire(int Type, OBJECT* o, float x, float y, float z)
 			CreateParticleSync(BITMAP_SMOKE, Position, o->Angle, o->Light, 2);
 		break;
 	}
+}
+
+bool CreateLostTowerSceneFlame(OBJECT* object){
+ if(!object||!LostTowerSceneFire()||SceneFlameType()!=BITMAP_SCENE_FLAME)return false;
+ CreateFire(0,object,0.f,0.f,0.f);return true;
 }
 
 void CheckSkull(OBJECT* o)
@@ -727,14 +739,14 @@ void RenderLeaves()
 	}
 
 	// [ANTI-LAG INTEL HD] Se o FPS estiver sofrendo com aglomeracao, reduz a densidade da neve
-	int leafStride = 1;
+	int leafStride = 1 + FrameLoad::Level();
 	if (RealRenderFPS > 0.0f && RealRenderFPS < 45.0f)
 	{
 		leafStride = 3;
 	}
 	else if (RealRenderFPS > 0.0f && RealRenderFPS < 54.0f)
 	{
-		leafStride = 2;
+		leafStride = (std::max)(leafStride, 2);
 	}
 
 	for (int i = 0; i < iMaxLeaves; i += leafStride)

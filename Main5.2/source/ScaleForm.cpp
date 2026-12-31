@@ -308,7 +308,7 @@ void gfxNotice::addNoticeText(char* Text, DWORD Style)
 	switch (Style)
 	{
 	case 0:
-		HexColor = RGBA(0xff, 0xc8, 0x32, 0xff);
+		HexColor = RGBA(0xeb, 0xc2, 0x5e, 0xff);
 		break;
 	case 1:
 		HexColor = RGBA(0xff, 0xff, 0xff, 0xff);
@@ -318,7 +318,9 @@ void gfxNotice::addNoticeText(char* Text, DWORD Style)
 		break;
 	}
 
-	const char* HTML = SEASON3B::FontHTML(Text, HexColor, (int)(FontHeight-1), true, false, 3);
+	const int baseSize = FontHeight > 0 ? FontHeight - 1 : 12;
+	const int size = Style == 0 ? (std::max)(16, (std::min)(24, baseSize + 3)) : baseSize;
+	const char* HTML = SEASON3B::FontHTML(Text, HexColor, static_cast<BYTE>(size), true, false, 3);
 
 	gfxinit->Invoke(0, "addText", "%s", HTML);
 }

@@ -1,4 +1,6 @@
 #include "stdafx.h"
+#include "ClientFrameRate.h"
+#include "ThinTextOutline.h"
 #include "jpexs.h"
 #include "UIControls.h"
 #include "MapManager.h"
@@ -82,6 +84,8 @@ static bool IsMouseOverCharacterBody(CHARACTER* pCharacter)
 		MouseY >= hoverTop / g_fScreenRate_y && MouseY < hoverBottom / g_fScreenRate_y;
 }
 
+int GetHoveredPlayerHeadIndex();
+
 static int GetHoveredChatCharacterIndex()
 {
 	// Prioriza a selecao OBB calculada pelo proprio motor. Isso mantem nome,
@@ -155,6 +159,210 @@ CGMHeadChat* CGMHeadChat::Instance()
 	return &s_Instance;
 }
 
+HFONT GetClassicPlayerNameFont();
+
+namespace
+{
+	struct GuildOffice
+	{
+		int status;
+		const char* title;
+		BYTE rgb[3];
+		int height;
+		const char* rows[12];
+	};
+
+	const GuildOffice* ReadGuildOffice(int status)
+	{
+		static const GuildOffice offices[] = {
+		{ G_MASTER, "Guild Master", { 255, 218, 89 }, 11, {
+			"000000010000000",
+			"000000121000000",
+			"010000010000010",
+			"121000121000121",
+			"011101111101110",
+			"011111111111110",
+			"001111111111100",
+			"001222212222100",
+			"001111111111100",
+			"001000000000100",
+			"001111111111100" } },
+		{ G_SUB_MASTER, "Assistant Guild Master", { 111, 236, 255 }, 10, {
+			"010000010000010",
+			"011000111000110",
+			"011110010011110",
+			"001111101111100",
+			"000112111211000",
+			"011001111100110",
+			"001110111011100",
+			"000111010111000",
+			"000001111100000",
+			"000000010000000" } },
+		{ G_BATTLE_MASTER, "Battle Master", { 255, 160, 86 }, 12, {
+			"111000000000111",
+			"121100000001121",
+			"011110000011110",
+			"001111000111100",
+			"000111101111000",
+			"000011111110000",
+			"000001111100000",
+			"000011111110000",
+			"001111101111100",
+			"010110101011010",
+			"001100000001100",
+			"011000000000110" } }
+		};
+		for (const GuildOffice& office : offices)
+			if (office.status == status) return &office;
+		return nullptr;
+	}
+
+	bool ClassicGuildPlayer(CHARACTER* owner)
+	{
+		return gmProtect->LookAndFeel == 2 && owner && owner->GetKind() == KIND_PLAYER;
+	}
+
+	bool HasGuildIdentity(CHARACTER* owner)
+	{
+		if (!ClassicGuildPlayer(owner) || owner->GuildStatus == G_NONE) return false;
+		const int mark = owner->GuildMarkIndex;
+		return mark >= 0 && mark < MAX_MARKS && mark != MARK_EDIT &&
+			GuildMark[mark].Key != -1 && GuildMark[mark].GuildName[0];
+	}
+
+	// Keep only labels actually drawn on the last pass. The server can reuse slots.
+	struct PlayerLabelHit
+	{
+		int slot, key;
+		int left, top, right, bottom;
+	};
+
+	PlayerLabelHit playerLabels[MAX_CHAT * 2];
+	int labelCount = 0;
+	DWORD lastLabels = 0;
+	int labelMap = -1;
+	const GuildOffice* hoveredOffice = nullptr;
+	int tipX = 0, tipY = 0;
+
+	void RecordPlayerLabel(CHARACTER* player, int slot, int x, int y, int line, const char* text, bool badge)
+	{
+		if (slot < 0 || slot >= MAX_CHARACTERS_CLIENT || labelCount >= MAX_CHAT * 2 || !text || !*text) return;
+		SIZE extent = {};
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), text, lstrlen(text), &extent);
+		const int half = (extent.cx + 1) / 2;
+		playerLabels[labelCount++] = { slot, player->Key, x - half - 2, y - 1,
+			x + half + (badge ? 22 : 2), y + line + 1 };
+	}
+
+	void DrawOfficeSymbol(const GuildOffice& office, int x, int y)
+	{
+		// One batch, aligned to physical pixels; independent of the guild mark texture.
+		glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT);
+		glDisable(GL_TEXTURE_2D);
+		glDisable(GL_LIGHTING);
+		glDisable(GL_CULL_FACE);
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_ALPHA_TEST);
+		glBegin(GL_QUADS);
+		const auto block = [&](int left, int row, int w, int h) {
+			const int top = (int)WindowHeight - y - row;
+			glVertex2i(x + left, top);
+			glVertex2i(x + left, top - h);
+			glVertex2i(x + left + w, top - h);
+			glVertex2i(x + left + w, top);
+		};
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			for (int row = 0; row < office.height; ++row)
+			{
+				const char* pixels = office.rows[row];
+				for (int col = 0; col < 15; )
+				{
+					const char value = pixels[col];
+					int end = col + 1;
+					while (end < 15 && pixels[end] == value) ++end;
+					if (value != '0')
+					{
+						if (!pass)
+						{
+							glColor4ub(8, 6, 4, 255);
+							block(col - 1, row - 1, end - col + 2, 3);
+						}
+						else
+						{
+							if (value == '2') glColor4ub(255, 253, 232, 255);
+							else glColor3ubv(office.rgb);
+							block(col, row, end - col, 1);
+						}
+					}
+					col = end;
+				}
+			}
+		}
+		glEnd();
+		glPopAttrib();
+	}
+
+	void DrawGuildOffice(CHARACTER* player, int centerX, int y, int lineHeight, const char* text)
+	{
+		if (!HasGuildIdentity(player)) return;
+		const GuildOffice* office = ReadGuildOffice(player->GuildStatus);
+		if (!office) return;
+		SIZE extent = {};
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), text, lstrlen(text), &extent);
+		const int x = centerX + (extent.cx + 1) / 2 + 5;
+		const int top = y + (lineHeight - office->height) / 2;
+		DrawOfficeSymbol(*office, x, top);
+		const float mx = MouseX * g_fScreenRate_x, my = MouseY * g_fScreenRate_y;
+		if (!MouseOnWindow && mx >= x - 2 && mx < x + 17 && my >= top - 2 && my < top + office->height + 2)
+		{
+			hoveredOffice = office;
+			tipX = x + 7;
+			tipY = y;
+		}
+	}
+
+	void DrawOfficeTooltip()
+	{
+		if (!hoveredOffice) return;
+		const HFONT savedFont = g_pRenderText->GetFont();
+		const DWORD fg = g_pRenderText->GetTextColor(), bg = g_pRenderText->GetBgColor();
+		const char* text = hoveredOffice->title;
+		g_pRenderText->SetFont(GetClassicPlayerNameFont());
+		SIZE extent = {};
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), text, lstrlen(text), &extent);
+		const int width = (std::min)((int)WindowWidth, (int)extent.cx + 14);
+		const int h = extent.cy + 6;
+		const int x = (std::max)(2, (std::min)(tipX - width / 2, (int)WindowWidth - width - 2));
+		const int y = tipY > h + 5 ? tipY - h - 5 : tipY + 20;
+		g_pRenderText->SetBgColor(10, 10, 14, 238);
+		g_pRenderText->SetTextColor(hoveredOffice->rgb[0], hoveredOffice->rgb[1], hoveredOffice->rgb[2], 255);
+		g_pRenderText->RenderTextClipped(x, y, text, width, h, RT3_WRITE_CENTER);
+		g_pRenderText->SetTextColor(fg);
+		g_pRenderText->SetBgColor(bg);
+		g_pRenderText->SetFont(savedFont);
+	}
+}
+
+// Called by the world picker before the next set of labels is drawn.
+int HoveredPlayerLabel()
+{
+	if (gmProtect->LookAndFeel != 2 || MouseOnWindow || labelMap != World ||
+		GetTickCount() - lastLabels > 200 || g_fScreenRate_x <= 0.f || g_fScreenRate_y <= 0.f) return -1;
+	const float x = MouseX * g_fScreenRate_x, y = MouseY * g_fScreenRate_y;
+	for (int i = labelCount - 1; i >= 0; --i)
+	{
+		const PlayerLabelHit& hit = playerLabels[i];
+		if (x < hit.left || x >= hit.right || y < hit.top || y >= hit.bottom) continue;
+		CHARACTER* player = gmCharacters->GetCharacter(hit.slot);
+		if (player && player->Key == hit.key && player->GetKind() == KIND_PLAYER &&
+			player->Object.Live && player->Object.Visible && player->Object.Alpha > 0.f && player->Dead == 0)
+			return hit.slot;
+	}
+	return -1;
+}
+
+
 void CGMHeadChat::AddGuildName(CHAT* c, CHARACTER* Owner)
 {
 	if (IsShopInViewport(Owner))
@@ -185,7 +393,14 @@ void CGMHeadChat::AddGuildName(CHAT* c, CHARACTER* Owner)
 		{
 			c->GuildColor = 0;
 
-			if (c->Union[0] != NULL)
+			if (ClassicGuildPlayer(Owner))
+			{
+				if (HasGuildIdentity(Owner))
+					sprintf_s(c->Guild, sizeof(c->Guild), "[%s]", GuildMark[Owner->GuildMarkIndex].GuildName);
+				else
+					c->Guild[0] = 0;
+			}
+			else if (c->Union[0] != NULL)
 				wsprintf(c->Guild, "<%s - %s", GuildMark[Owner->GuildMarkIndex].GuildName, c->Union);
 			else
 				wsprintf(c->Guild, "<%s>", GuildMark[Owner->GuildMarkIndex].GuildName);
@@ -230,7 +445,14 @@ void CGMHeadChat::AddGuildName(CHAT* c, CHARACTER* Owner)
 		{
 			c->GuildColor = Owner->GuildTeam;
 
-			if (Owner->GuildStatus == G_PERSON)
+			if (ClassicGuildPlayer(Owner))
+			{
+				if (HasGuildIdentity(Owner))
+					sprintf_s(c->Guild, sizeof(c->Guild), "[%s]", GuildMark[Owner->GuildMarkIndex].GuildName);
+				else
+					c->Guild[0] = 0;
+			}
+			else if (Owner->GuildStatus == G_PERSON && gmProtect->LookAndFeel != 2)
 				wsprintf(c->Guild, "[%s] %s", GuildMark[Owner->GuildMarkIndex].GuildName, GlobalText[1330]);
 			else if (Owner->GuildStatus == G_MASTER)
 				wsprintf(c->Guild, "[%s] %s", GuildMark[Owner->GuildMarkIndex].GuildName, GlobalText[1300]);
@@ -341,6 +563,16 @@ void CGMHeadChat::CreateChat(char* ID, const char* Text, CHARACTER* Owner, int F
 	if (!o->Live || !o->Visible)
 		return;
 
+	if (Text[0] == '\0' && Flag == 0 && SetColor == -1 &&
+		Owner->GetKind() == KIND_MONSTER && gmProtect->ExibirSempre == 0)
+	{
+		// RenderBooleans only draws a monster name when it is targeted or hovered.
+		const int index = gmCharacters->GetCharacterIndex(Owner);
+		const bool attackTarget = Hero && Hero->AttackTime > 0 && Hero->TargetCharacter == index;
+		if (index < 0 || (!attackTarget && (MouseOnWindow || GetHoveredChatCharacterIndex() != index)))
+			return;
+	}
+
 	int Color;
 	if (SetColor != -1)
 	{
@@ -436,6 +668,99 @@ void CGMHeadChat::CreateChat(char* ID, const char* Text, CHARACTER* Owner, int F
 			return;
 		}
 	}
+}
+
+
+
+static bool HasClassicNpcName(CHARACTER* owner)
+{
+	return gmProtect->LookAndFeel == 2 && owner && owner->GetKind() == KIND_NPC;
+}
+
+namespace
+{
+	struct NpcInteraction
+	{
+		int index = -1;
+		int key = -1;
+		int npcClass = -1;
+		int map = -1;
+		DWORD requested = 0;
+		const char* service = nullptr;
+	};
+
+	NpcInteraction npcTalk;
+
+	const char* VisibleNpcService()
+	{
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_NPCSHOP))
+			return g_pNPCShop && g_pNPCShop->IsRepairShop() ? "Loja e reparo" : "Loja";
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_STORAGE)) return "Cofre";
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_MIXINVENTORY)) return "Combina\xC3\xA7\xC3\xA3o de itens";
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_NPCQUEST)) return "Miss\xC3\xB5""es";
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_NPCGUILDMASTER)) return "Criar guild";
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_DEVILSQUARE)) return "Entrada Devil Square";
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_BLOODCASTLE)) return "Entrada Blood Castle";
+		if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_NPC_DIALOGUE)) return "Atendimento";
+		return nullptr;
+	}
+
+	void UpdateNpcService()
+	{
+		if (npcTalk.index < 0) return;
+		CHARACTER* npc = gmCharacters->GetCharacter(npcTalk.index);
+		if (!g_pNewUISystem || !HasClassicNpcName(npc) || !npc->Object.Live ||
+			npc->Key != npcTalk.key || npc->MonsterIndex != npcTalk.npcClass || World != npcTalk.map)
+		{
+			npcTalk = NpcInteraction();
+			return;
+		}
+
+		const char* service = VisibleNpcService();
+		if (!service)
+		{
+			// The talk reply may arrive several frames after the click.
+			if (npcTalk.service || GetTickCount() - npcTalk.requested >= 3000)
+				npcTalk = NpcInteraction();
+			return;
+		}
+		npcTalk.service = service;
+		if (npc->Object.Visible)
+			gmHeadChat->CreateChat(npc->ID, "", npc);
+	}
+
+	const char* NpcServiceFor(CHARACTER* owner)
+	{
+		return npcTalk.service && gmCharacters->GetCharacter(npcTalk.index) == owner
+			? npcTalk.service : nullptr;
+	}
+}
+
+void RememberNpcTalk(int index, CHARACTER* npc)
+{
+	npcTalk = NpcInteraction();
+	if (index < 0 || !HasClassicNpcName(npc)) return;
+	npcTalk.index = index;
+	npcTalk.key = npc->Key;
+	npcTalk.npcClass = npc->MonsterIndex;
+	npcTalk.map = World;
+	npcTalk.requested = GetTickCount();
+}
+
+static void RenderClassicNpcName(CHARACTER* owner, int center, LONG& y, const char* name, int lineHeight)
+{
+	const HFONT savedFont = g_pRenderText->GetFont();
+	g_pRenderText->SetFont(GetClassicPlayerNameFont());
+	g_pRenderText->RenderTextClipped(center, y, name, 0, lineHeight, RT3_WRITE_CENTER);
+	if (const char* service = NpcServiceFor(owner))
+	{
+		const DWORD savedColor = g_pRenderText->GetTextColor();
+		g_pRenderText->SetTextColor(255, 215, 115, 255);
+		y += lineHeight;
+		g_pRenderText->RenderTextClipped(center, y, service, 0, lineHeight, RT3_WRITE_CENTER);
+		g_pRenderText->SetTextColor(savedColor);
+	}
+	g_pRenderText->SetFont(savedFont);
 }
 
 void CGMHeadChat::SetBooleanPosition(CHAT* c)
@@ -551,12 +876,38 @@ void CGMHeadChat::SetBooleanPosition(CHAT* c)
 		g_pRenderText->SetFont(g_hFont);
 	}
 #endif // PLAYER_INFO_SYSTEM
+	// Measure before centering, collision checks and screen-edge clamping.
+	if (pCharacter && pCharacter->GetKind() == KIND_NPC && c->ID[0])
+	{
+		const HFONT saved = g_pRenderText->GetFont();
+		g_pRenderText->SetFont(GetClassicPlayerNameFont());
+		SIZE extent = {};
+		if (g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), c->ID, lstrlen(c->ID), &extent))
+		{
+			c->Width = (std::max)(static_cast<int>(c->Width), static_cast<int>(extent.cx) + 2);
+			c->Height += (std::max)(0, static_cast<int>(extent.cy) + 2 - FontHeight);
+		}
+		if (const char* service = NpcServiceFor(pCharacter))
+		{
+			SIZE role = {};
+			g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), service, lstrlen(service), &role);
+			c->Width = (std::max)(static_cast<int>(c->Width), static_cast<int>(role.cx) + 2);
+			c->Height += (std::max)(FontHeight, static_cast<int>(role.cy) + 2);
+		}
+		g_pRenderText->SetFont(saved);
+	}
 }
 
 
 void CGMHeadChat::RenderBooleans()
 {
+	const int previousPlayerLabel = HoveredPlayerLabel();
+	labelCount = 0;
+	lastLabels = GetTickCount();
+	labelMap = World;
+	hoveredOffice = nullptr;
 	g_pRenderText->SetFont(g_hFont);
+	UpdateNpcService();
 
 	int visibleHeadChatCount = 0;
 	for (int i = 0; i < MAX_CHAT; i++)
@@ -572,14 +923,15 @@ void CGMHeadChat::RenderBooleans()
 
 	if (visibleHeadChatCount < 16)
 		g_CrowdHeadChatLodEnabled = false;
-	else if (FPS < 53.0f || visibleHeadChatCount >= 32)
+	else if (ClientFrameRate::DetailRate(FPS) < 53.0f || visibleHeadChatCount >= 32)
 		g_CrowdHeadChatLodEnabled = true;
-	else if (FPS > 58.0f)
+	else if (ClientFrameRate::DetailRate(FPS) > 58.0f)
 		g_CrowdHeadChatLodEnabled = false;
 
 	// Resolve the hovered body once per frame. The old loop requested the same
 	// result once for every active plate.
 	const int hoveredCharacter = MouseOnWindow ? -1 : GetHoveredChatCharacterIndex();
+	const int hoveredPlayer = previousPlayerLabel >= 0 ? previousPlayerLabel : GetHoveredPlayerHeadIndex();
 
 	// Filter first and only calculate terrain/projection/text bounds for plates
 	// that will really be drawn. With many players or monsters most plates are
@@ -600,13 +952,13 @@ void CGMHeadChat::RenderBooleans()
 			bool bIsMonster = (pCharacter->GetKind() == KIND_MONSTER);
 			// While another body is under the cursor, its identity/health takes
 			// priority over the local player's speaking name balloon.
-			bool bOtherCharacterHovered = (hoveredCharacter >= 0 && hoveredCharacter != iCharIndex);
+			bool bOtherCharacterHovered = (hoveredPlayer >= 0 && hoveredPlayer != iCharIndex);
 			bool bIsSpeaking = (bIsPlayer && ci->LifeTime[0] > 0 && !bOtherCharacterHovered);
 			bool bIsAttackTarget = (Hero != NULL && pCharacter != Hero &&
 				Hero->AttackTime > 0 && Hero->TargetCharacter == iCharIndex);
-			bool bIsMouseOver = (hoveredCharacter == iCharIndex);
+			bool bIsMouseOver = ((bIsPlayer ? hoveredPlayer : hoveredCharacter) == iCharIndex);
 
-			if (g_CrowdHeadChatLodEnabled && IsCrowdHeadChatFar(pCharacter))
+			if (g_CrowdHeadChatLodEnabled && IsCrowdHeadChatFar(pCharacter) && !NpcServiceFor(pCharacter))
 			{
 				if (!bIsAttackTarget && !bIsMouseOver && !bIsSpeaking)
 				{
@@ -641,7 +993,7 @@ void CGMHeadChat::RenderBooleans()
 				// obedecendo ao alvo, mouse e opcoes do MainInfo.
 				if (!bMostraSempreEsse && !bIsSpeaking)
 				{
-					if (!bIsAttackTarget && !bIsMouseOver)
+					if ((!bIsAttackTarget || bIsPlayer) && !bIsMouseOver)
 						continue;
 				}
 			}
@@ -706,6 +1058,7 @@ void CGMHeadChat::RenderBooleans()
 
 		RenderBoolean(ci->x, ci->y, ci);
 	}
+	DrawOfficeTooltip();
 }
 
 void RenderGensMark(BYTE _GensInfluence, BYTE _GensRankInfo, int _ScreenX, int _ScreenY)
@@ -824,6 +1177,120 @@ void RenderGensMark(BYTE _GensInfluence, BYTE _GensRankInfo, int _ScreenX, int _
 	jpexs::Renderjpexs_dds(IMAGE_HUD_PLAYER, scale_jpexs(_ScreenX, -2100), scale_jpexs(_ScreenY, -1060), 51, 74, u, v, uw, vh);
 }
 
+HFONT GetWorldHeadLabelFont(bool guild);
+
+static void RenderPlayerHeadName(int x, int y, const char* text, int lineHeight, bool isOperator, const CHARACTER* character)
+{
+	static HFONT font = CreateFontA(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+		DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+
+	const bool classicLook = gmProtect->LookAndFeel == 2;
+	const bool illustrated = UsesIllustratedPlayerHeadStatus();
+	const HFONT nameFont = illustrated ? GetWorldHeadLabelFont(false) :
+		(classicLook ? GetClassicPlayerNameFont() : font);
+	const DWORD color = g_pRenderText->GetTextColor();
+	const DWORD background = g_pRenderText->GetBgColor();
+	g_pRenderText->SetFont(nameFont ? nameFont : g_hFontBold);
+	g_pRenderText->SetBgColor(0);
+	const ThinTextOutline playerOutline(true);
+	g_pRenderText->SetTextColor(classicLook && isOperator ? RGBA(100, 250, 250, 255) :
+		illustrated && isOperator ? RGBA(255, 223, 165, 255) : RGBA(255, 255, 255, 255));
+	g_pRenderText->RenderTextClipped(x, y, text, 0, lineHeight, RT3_WRITE_CENTER);
+	if (illustrated && isOperator)
+	{
+		SIZE textSize = {};
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), text, lstrlen(text), &textSize);
+		const bool admin = character->CtlCode == CTLCODE_20OPERATOR;
+		const char* badge = admin ? "ADM" : "GM";
+		g_pRenderText->SetFont(g_hFontBold);
+		SIZE badgeSize = {};
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), badge, lstrlen(badge), &badgeSize);
+		const int badgeWidth = badgeSize.cx + 6;
+		const int badgeX = x - (textSize.cx + 1) / 2 - badgeWidth - 5;
+		g_pRenderText->SetBgColor(30, 18, 28, 230);
+		g_pRenderText->SetTextColor(admin ? RGBA(255, 175, 200, 255) : RGBA(255, 216, 144, 255));
+		g_pRenderText->RenderTextClipped(badgeX, y, badge, badgeWidth, lineHeight, RT3_SORT_CENTER);
+	}
+	g_pRenderText->SetTextColor(color);
+	g_pRenderText->SetBgColor(background);
+	g_pRenderText->SetFont(g_hFont);
+}
+
+static HFONT GetIllustratedGuildFont()
+{
+	return GetWorldHeadLabelFont(true);
+}
+
+static bool IsOtherGuildMember(CHARACTER* player)
+{
+	if (!Hero || !player || player == Hero || player->Key == Hero->Key || player->GetKind() != KIND_PLAYER)
+		return false;
+
+	const int mark = Hero->GuildMarkIndex;
+	return Hero->GuildStatus != G_NONE && player->GuildStatus != G_NONE
+		&& mark >= 0 && mark < MAX_MARKS && mark != MARK_EDIT
+		&& player->GuildMarkIndex == mark && GuildMark[mark].Key != -1
+		&& GuildMark[mark].GuildName[0] != 0;
+}
+
+static const DWORD GuildMateLabelColor = RGBA(56, 255, 83, 255);
+
+static void RenderAlignedGuildMark(CHAT* chat, int centerX, int nameY, int topY, int lineHeight)
+{
+	CHARACTER* character = chat->Owner;
+	if (character->GuildStatus == G_NONE || character->GuildMarkIndex == -1 ||
+		(g_pOption && !g_pOption->IsGuildLogoNameEnabled()))
+		return;
+
+	if (UsesIllustratedPlayerHeadStatus() && chat->Guild[0])
+	{
+		g_pRenderText->SetFont(GetIllustratedGuildFont());
+		SIZE textSize = {};
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), chat->Guild, lstrlen(chat->Guild), &textSize);
+		g_pRenderText->SetFont(g_hFont);
+		constexpr float markSize = 11.f;
+		const float left = centerX - textSize.cx * 0.5f - markSize - 3.f;
+		const float top = nameY - lineHeight + (lineHeight - markSize) * 0.5f;
+		CreateGuildMark(character->GuildMarkIndex, true);
+		RenderBitmap(BITMAP_GUILD, left, top, markSize, markSize, 0.f, 0.f, 1.f, 1.f, false, false);
+		return;
+	}
+
+	float width = GetPlayerHeadStatusWidthPixels();
+	for (const char* text : {chat->Guild, chat->Union})
+	{
+		if (!text || !*text)
+			continue;
+		SIZE textSize = {};
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), text, lstrlen(text), &textSize);
+		width = (std::max)(width, static_cast<float>(textSize.cx));
+	}
+	constexpr float markSize = 16.f;
+	constexpr float gap = 2.f;
+	const float left = (centerX - width * 0.5f) / g_fScreenRate_x - gap - markSize;
+	const float top = (topY + nameY + lineHeight) * 0.5f / g_fScreenRate_y - markSize * 0.5f;
+	CreateGuildMark(character->GuildMarkIndex, true);
+	RenderBitmap(BITMAP_GUILD, left, top, markSize, markSize, 0.f, 0.f, 1.f, 1.f);
+}
+
+static void RenderLook2GuildLine(CHARACTER* player, const char* text, int x, int y, int height)
+{
+	const HFONT saved = g_pRenderText->GetFont();
+	const DWORD fg = g_pRenderText->GetTextColor(), bg = g_pRenderText->GetBgColor();
+	g_pRenderText->SetFont(GetClassicPlayerNameFont());
+	g_pRenderText->SetBgColor(0);
+
+	const bool sameGuild = IsOtherGuildMember(player);
+	g_pRenderText->SetTextColor(sameGuild ? GuildMateLabelColor : RGBA(255, 225, 160, 255));
+	const ThinTextOutline stroke(true);
+	g_pRenderText->RenderTextClipped(x, y, text, 0, height, RT3_WRITE_CENTER);
+	DrawGuildOffice(player, x, y, height, text);
+	g_pRenderText->SetFont(saved);
+	g_pRenderText->SetTextColor(fg);
+	g_pRenderText->SetBgColor(bg);
+}
+
 void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 {
 	CHARACTER* pCharacter = c->Owner;
@@ -878,6 +1345,28 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 	int monsterNameCenterX = x;
 	int monsterBarY = y;
 	int iLineHeight = FontHeight;
+	const bool alignPlayer = pCharacter->GetKind() == KIND_PLAYER &&
+		pCharacter->Object.Type == MODEL_PLAYER && !IsShopInViewport(pCharacter) &&
+		g_fScreenRate_x > 0.f && g_fScreenRate_y > 0.f;
+	int playerBarX = x;
+	int playerBarY = y;
+	if (alignPlayer)
+		GetHeadStatusAnchor(pCharacter, gmCharacters->GetCharacterIndex(pCharacter), playerBarX, playerBarY);
+	if (alignPlayer)
+		iLineHeight = (std::max)(15, iLineHeight);
+	const int gap = alignPlayer ? (std::max)(1, static_cast<int>(2.f * g_fScreenRate_y + 0.5f)) : 0;
+	if (alignPlayer && gmProtect->LookAndFeel == 2)
+	{
+		const int slot = gmCharacters->GetCharacterIndex(pCharacter);
+		const int nameTop = playerBarY - gap - iLineHeight;
+		const HFONT previousFont = g_pRenderText->GetFont();
+		g_pRenderText->SetFont(GetClassicPlayerNameFont());
+		RecordPlayerLabel(pCharacter, slot, playerBarX, nameTop, iLineHeight, c->ID, false);
+		if (c->Guild[0] && HasGuildIdentity(pCharacter))
+			RecordPlayerLabel(pCharacter, slot, playerBarX, nameTop - iLineHeight, iLineHeight, c->Guild,
+				ReadGuildOffice(pCharacter->GuildStatus) != nullptr);
+		g_pRenderText->SetFont(previousFont);
+	}
 	if (pCharacter->GetKind() == KIND_MONSTER)
 	{
 		RenderBoxSize.cx = 40;
@@ -892,7 +1381,7 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 	{
 		bool bGmMode = false;
 
-		iLineHeight = GMFontLayer->getmetrics();
+		iLineHeight = alignPlayer ? (std::max)(15, GMFontLayer->getmetrics()) : GMFontLayer->getmetrics();
 
 		if (::IsStrifeMap(gMapManager->currentMap) && Hero->m_byGensInfluence != pCharacter->m_byGensInfluence && !::IsGMCharacter())
 		{
@@ -916,6 +1405,11 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 
 		RenderPos.x += (RenderBoxSize.cx * 0.5);
 		RenderPos.y -= iLineHeight;
+		if (alignPlayer)
+		{
+			RenderPos.x = playerBarX;
+			RenderPos.y = playerBarY - gap - iLineHeight;
+		}
 		if (pCharacter->GetKind() == KIND_MONSTER)
 		{
 			// Encosta o nome na barra de vida sem sobrepor o texto.
@@ -928,8 +1422,14 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 			{
 				if (pCharacter->GuildStatus != G_NONE && pCharacter->GuildMarkIndex != -1)
 				{
-					CreateGuildMark(pCharacter->GuildMarkIndex, true);
-					RenderBitmap(BITMAP_GUILD, (float)RenderPos.x + 60.f, (float)(RenderPos.y - iLineHeight) + 5, 32.f, 32.f, 0.0, 0.0, 1.f, 1.f, false, false);
+					if (alignPlayer)
+						RenderAlignedGuildMark(c, RenderPos.x, RenderPos.y,
+							c->Guild[0] ? RenderPos.y - iLineHeight : RenderPos.y, iLineHeight);
+					else
+					{
+						CreateGuildMark(pCharacter->GuildMarkIndex, true);
+						RenderBitmap(BITMAP_GUILD, (float)RenderPos.x + 60.f, (float)(RenderPos.y - iLineHeight) + 5, 32.f, 32.f, 0.0, 0.0, 1.f, 1.f, false, false);
+					}
 				}
 			}
 
@@ -948,6 +1448,7 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 
 		char monsterDisplayName[128];
 		const char* displayName = c->ID;
+		const ThinTextOutline npcOutline(pCharacter->GetKind() == KIND_NPC);
 		if (pCharacter->GetKind() == KIND_MONSTER)
 		{
 			sprintf_s(monsterDisplayName, sizeof(monsterDisplayName), "%s Lv.%d", c->ID, pCharacter->MonsterLevel);
@@ -962,7 +1463,11 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 		// usando exatamente a mesma ancora 3D. Aqui permanecem apenas jogadores.
 		if (pCharacter->GetKind() != KIND_MONSTER)
 		{
-			if (GMProtect->IsRenderWave(displayName))
+			if (alignPlayer)
+			{
+				RenderPlayerHeadName(RenderPos.x, RenderPos.y, displayName, iLineHeight, bGmMode, pCharacter);
+			}
+			else if (GMProtect->IsRenderWave(displayName))
 			{
 				GMFontLayer->RenderWave(monsterNameX, monsterNameY, displayName, monsterNameWidth, iLineHeight, RT3_WRITE_CENTER, NULL);
 			}
@@ -977,10 +1482,27 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 		}
 		RenderPos.y -= iLineHeight;
 
-		if (c->Guild && c->Guild[0])
+		if (c->Guild[0] && alignPlayer && ClassicGuildPlayer(pCharacter))
 		{
-			g_pRenderText->SetTextColor(pCharacter->GetRelationShipTextColor());
-			GMFontLayer->RenderText(RenderPos.x, RenderPos.y, c->Guild, 0, iLineHeight, RT3_WRITE_CENTER);
+			RenderLook2GuildLine(pCharacter, c->Guild, RenderPos.x, RenderPos.y, iLineHeight);
+		}
+		else if (c->Guild && c->Guild[0])
+		{
+			const bool sameGuild = IsOtherGuildMember(pCharacter);
+			if (alignPlayer && UsesIllustratedPlayerHeadStatus())
+			{
+				g_pRenderText->SetFont(GetIllustratedGuildFont());
+				g_pRenderText->SetBgColor(0);
+				g_pRenderText->SetTextColor(sameGuild ? GuildMateLabelColor : RGBA(255, 222, 90, 255));
+				g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, c->Guild, 0, iLineHeight, RT3_WRITE_CENTER);
+				g_pRenderText->SetFont(g_hFont);
+			}
+			else
+			{
+				const DWORD normalColor = alignPlayer ? RGBA(255, 225, 160, 255) : pCharacter->GetRelationShipTextColor();
+			g_pRenderText->SetTextColor(sameGuild ? GuildMateLabelColor : normalColor);
+				GMFontLayer->RenderText(RenderPos.x, RenderPos.y, c->Guild, 0, iLineHeight, RT3_WRITE_CENTER);
+			}
 		}
 
 		RenderPos.y -= iLineHeight;
@@ -1113,14 +1635,46 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 			g_pRenderText->SetTextColor(GetGuildRelationShipTextColor(pCharacter->GuildRelationShip));
 		}
 
+		const int nameY = playerBarY - gap - iLineHeight;
+		const int nameSort = alignPlayer ? RT3_WRITE_CENTER : RT3_SORT_LEFT;
+		const int nameWidth = alignPlayer ? 0 : RenderBoxSize.cx;
+		int identityTop = y;
+		if (alignPlayer)
+		{
+			RenderPos.x = playerBarX;
+			const int labels = (c->Union[0] ? 1 : 0) + (c->Guild[0] ? 1 : 0);
+			RenderPos.y = nameY - labels * iLineHeight;
+			identityTop = RenderPos.y;
+			g_pRenderText->SetFont(g_hFont);
+			g_pRenderText->SetBgColor(0);
+			g_pRenderText->SetTextColor(255, 225, 160, 255);
+		}
 		if (c->Union && c->Union[0])
 		{
-			g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, c->Union, RenderBoxSize.cx, iLineHeight, RT3_SORT_LEFT);
+			g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, c->Union, nameWidth, iLineHeight, nameSort);
 			RenderPos.y += iLineHeight;
 		}
-		if (c->Guild && c->Guild[0])
+		if (c->Guild[0] && alignPlayer && ClassicGuildPlayer(pCharacter))
 		{
-			g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, c->Guild, RenderBoxSize.cx, iLineHeight, RT3_SORT_LEFT);
+			RenderLook2GuildLine(pCharacter, c->Guild, RenderPos.x, RenderPos.y, iLineHeight);
+			RenderPos.y += iLineHeight;
+		}
+		else if (c->Guild && c->Guild[0])
+		{
+			const bool sameGuild = IsOtherGuildMember(pCharacter);
+			const bool illustratedGuild = alignPlayer && UsesIllustratedPlayerHeadStatus();
+			if (illustratedGuild)
+			{
+				g_pRenderText->SetFont(GetIllustratedGuildFont());
+				g_pRenderText->SetTextColor(sameGuild ? GuildMateLabelColor : RGBA(255, 222, 90, 255));
+			}
+			else if (sameGuild)
+			{
+			g_pRenderText->SetTextColor(GuildMateLabelColor);
+			}
+			g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, c->Guild, nameWidth, iLineHeight, nameSort);
+			if (illustratedGuild)
+				g_pRenderText->SetFont(g_hFont);
 			RenderPos.y += iLineHeight;
 		}
 
@@ -1145,6 +1699,7 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 
 		char monsterDisplayName[128];
 		const char* displayName = c->ID;
+		const ThinTextOutline npcOutline(pCharacter->GetKind() == KIND_NPC);
 		if (pCharacter->GetKind() == KIND_MONSTER)
 		{
 			sprintf_s(monsterDisplayName, sizeof(monsterDisplayName), "%s Lv.%d", c->ID, pCharacter->MonsterLevel);
@@ -1178,13 +1733,21 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 		{
 			g_pRenderText->SetFont(g_hFontBold);
 
-			if (GMProtect->IsRenderWave(displayName))
+			if (alignPlayer)
 			{
-				g_pRenderText->RenderWave(RenderPos.x, RenderPos.y, displayName, RenderBoxSize.cx, iLineHeight, RT3_SORT_LEFT, NULL, strlen(displayName), false);
+				RenderPlayerHeadName(RenderPos.x, RenderPos.y, displayName, iLineHeight, bGmMode, pCharacter);
+			}
+			else if (npcOutline.Active())
+			{
+				RenderClassicNpcName(pCharacter, RenderPos.x + RenderBoxSize.cx / 2, RenderPos.y, displayName, iLineHeight);
+			}
+			else if (GMProtect->IsRenderWave(displayName))
+			{
+				g_pRenderText->RenderWave(RenderPos.x, RenderPos.y, displayName, nameWidth, iLineHeight, nameSort, NULL, strlen(displayName), false);
 			}
 			else
 			{
-				g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, displayName, RenderBoxSize.cx, iLineHeight, RT3_SORT_LEFT);
+				g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, displayName, nameWidth, iLineHeight, nameSort);
 			}
 
 			RenderPos.y += iLineHeight;
@@ -1196,13 +1759,21 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 			{
 				// Renderizado junto da barra em ZzzInterface.cpp.
 			}
+			else if (alignPlayer)
+			{
+				RenderPlayerHeadName(RenderPos.x, RenderPos.y, displayName, iLineHeight, bGmMode, pCharacter);
+			}
+			else if (npcOutline.Active())
+			{
+				RenderClassicNpcName(pCharacter, RenderPos.x + RenderBoxSize.cx / 2, RenderPos.y, displayName, iLineHeight);
+			}
 			else if (GMProtect->IsRenderWave(displayName))
 			{
-				g_pRenderText->RenderWave(RenderPos.x, RenderPos.y, displayName, RenderBoxSize.cx, iLineHeight, RT3_SORT_LEFT, NULL, strlen(displayName), false);
+				g_pRenderText->RenderWave(RenderPos.x, RenderPos.y, displayName, nameWidth, iLineHeight, nameSort, NULL, strlen(displayName), false);
 			}
 			else
 			{
-				g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, displayName, RenderBoxSize.cx, iLineHeight, RT3_SORT_LEFT);
+				g_pRenderText->RenderTextClipped(RenderPos.x, RenderPos.y, displayName, nameWidth, iLineHeight, nameSort);
 			}
 			RenderPos.y += iLineHeight;
 		}
@@ -1238,6 +1809,11 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 			dwTextColor[1] = RGBA(230, 220, 200, byAlpha[1]);
 		}
 
+		if (alignPlayer)
+		{
+			RenderPos.x = playerBarX - RenderBoxSize.cx / 2;
+			RenderPos.y = identityTop - iLineHeight * (c->LifeTime[1] > 0 ? 2 : 1) - gap;
+		}
 		if (c->LifeTime[1] > 0)
 		{
 			g_pRenderText->SetTextColor(dwTextColor[1]);
@@ -1263,9 +1839,14 @@ void CGMHeadChat::RenderBoolean(int x, int y, CHAT* c)
 			{
 				if (pCharacter->GuildStatus != G_NONE && pCharacter->GuildMarkIndex != -1)
 				{
-					x -= 20.f;
-					CreateGuildMark(pCharacter->GuildMarkIndex, true);
-					RenderBitmap(BITMAP_GUILD, (float)x, (float)y / g_fScreenRate_y, 18.f, 18.f, 0.0, 0.0, 1.f, 1.f);
+					if (alignPlayer)
+						RenderAlignedGuildMark(c, playerBarX, nameY, identityTop, iLineHeight);
+					else
+					{
+						x -= 20.f;
+						CreateGuildMark(pCharacter->GuildMarkIndex, true);
+						RenderBitmap(BITMAP_GUILD, (float)x, (float)y / g_fScreenRate_y, 18.f, 18.f, 0.0, 0.0, 1.f, 1.f);
+					}
 				}
 			}
 

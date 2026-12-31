@@ -1698,7 +1698,7 @@ void SEASON3B::CNewUIInventoryCtrl::RenderItemToolTip()
 
 		if (m_ToolTipType == TOOLTIP_TYPE_INVENTORY)
 		{
-			g_pNewItemTooltip->RenderItemTooltip(iTargetX, iTargetY, m_pToolTipItem, false, UNKNOWN_TOOLTIP_TYPE);
+			g_pNewItemTooltip->RenderInventoryTooltip(iTargetX, iTargetY, m_pToolTipItem, UNKNOWN_TOOLTIP_TYPE);
 		}
 		else if (m_ToolTipType == TOOLTIP_TYPE_REPAIR)
 		{
@@ -1808,8 +1808,17 @@ void SEASON3B::CNewUIInventoryCtrl::SetEventState(EVENT_STATE es)
 	m_EventState = es;
 }
 
+bool g_RenderInventoryGrid = false;
+
 void SEASON3B::CNewUIInventoryCtrl::Render3D()
 {
+	struct GridRenderScope
+	{
+		const bool saved = g_RenderInventoryGrid;
+		GridRenderScope() { g_RenderInventoryGrid = true; }
+		~GridRenderScope() { g_RenderInventoryGrid = saved; }
+	} gridRender;
+
 	type_vec_item::iterator li = m_vecItem.begin();
 	for (; li != m_vecItem.end(); li++)
 	{

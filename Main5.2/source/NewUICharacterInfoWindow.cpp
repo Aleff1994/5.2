@@ -2,6 +2,8 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "Look2MatrixSettings.h"
+#include "CGMResetManager.h"
 #include "ExcellentEquippedView.h"
 #include "NewUICharacterInfoWindow.h"
 #include "NewUISystem.h"
@@ -620,12 +622,14 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTexts()
 	if (m_iCurTab == 0)
 	{
 		RenderTableTexts();
-		RenderAttribute();
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideAttributes)
+			RenderAttribute();
 	}
 	else
 	{
 		RenderAdavanceInfo();
-		RenderEquipementAttribute();
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideAttributes)
+			RenderEquipementAttribute();
 	}
 }
 
@@ -692,11 +696,11 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderSubjectTexts()
 
 void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 {
-	unicode::t_char strLevel[32];
+	unicode::t_char strLevel[48];
 	unicode::t_char strExp[128];
 	unicode::t_char strPoint[128];
 
-	unicode::_sprintf(strLevel, GlobalText[200], CharacterAttribute->Level/*+ Master_Level_Data.nMLevel*/);
+	unicode::_sprintf(strLevel, "LV: %d | RR: %d", CharacterAttribute->Level, GMResetManager->GetResetCount());
 
 	if (gCharacterManager.IsMasterLevel(CharacterAttribute->Class) == true && CharacterAttribute->Level >= CharacterAttribute->MaxCharacterLevel)
 	{
@@ -804,9 +808,10 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 
 	g_pRenderText->SetTextColor(230, 230, 0, 255);
 	g_pRenderText->SetBgColor(0);
-	g_pRenderText->RenderText(RenderPosX + 12, RenderPosY + 68, strLevel, 74, 0, RT3_SORT_CENTER);
+	if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelReset)
+		g_pRenderText->RenderText(RenderPosX + 13, RenderPosY + 68, strLevel, 102, 0, RT3_SORT_LEFT);
 	//m_Pos.x + 12, RenderPosY + HEIGHT_STRENGTH + 6, GlobalText[166], 74, 0, RT3_SORT_CENTER
-	if (CharacterAttribute->LevelUpPoint > 0)
+	if (CharacterAttribute->LevelUpPoint > 0 && (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelPoint))
 	{
 		unicode::t_char strLevelUpPoint[128];
 
@@ -823,7 +828,8 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 		g_pRenderText->SetBgColor(30, 110, 200, 255);
 		g_pRenderText->SetTextColor(0, 0, 0, 255);
 		//g_pRenderText->RenderText(m_Pos.x + 94, m_Pos.y + 66, strLevelUpPoint, 80, 0, 3, 0);
-		g_pRenderText->RenderText(RenderPosX + 125, RenderPosY + 68, strLevelUpPoint, 62, 0, 3);
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelPoint)
+			g_pRenderText->RenderText(RenderPosX + 125, RenderPosY + 68, strLevelUpPoint, 62, 0, 3);
 		g_pRenderText->SetBgColor(0);
 	}
 
@@ -834,16 +840,19 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 
 	g_pRenderText->SetFont(g_hFont);
 	g_pRenderText->SetTextColor(76, 197, 254, 255);
-	g_pRenderText->RenderText(RenderPosX + 18, RenderPosY + 92, strPointProbability);
+	if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+		g_pRenderText->RenderText(RenderPosX + 18, RenderPosY + 92, strPointProbability);
 
 	g_pRenderText->SetTextColor(76, 197, 254, 255);
-	g_pRenderText->RenderText(RenderPosX + 18, RenderPosY + 104, strPoint);
+	if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+		g_pRenderText->RenderText(RenderPosX + 18, RenderPosY + 104, strPoint);
 #else
 	if (gmProtect->checkold_school())
 	{
 		g_pRenderText->SetTextColor(230, 230, 0, 255);
 		g_pRenderText->SetBgColor(0, 0, 0, 0);
-		g_pRenderText->RenderText(m_Pos.x + 24, m_Pos.y + 72, strLevel);
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelReset)
+			g_pRenderText->RenderText(m_Pos.x + 24, m_Pos.y + 72, strLevel);
 
 		g_pRenderText->SetFont(g_hFont);
 		g_pRenderText->SetTextColor(255, 255, 255, 255);
@@ -851,7 +860,8 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 		g_pRenderText->RenderText(m_Pos.x + 24, m_Pos.y + 92, strExp, 142);
 
 		g_pRenderText->SetTextColor(100, 150, 255, 255);
-		g_pRenderText->RenderText(m_Pos.x + 24, m_Pos.y + 104, strPoint, 142);
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+			g_pRenderText->RenderText(m_Pos.x + 24, m_Pos.y + 104, strPoint, 142);
 
 		//g_pRenderText->SetTextColor(76, 197, 254, 255);
 		//g_pRenderText->RenderText(m_Pos.x + 94, m_Pos.y + 78, strPointProbability);
@@ -868,14 +878,16 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 			g_pRenderText->SetFont(g_hFontBold);
 			g_pRenderText->SetBgColor(30, 110, 200, 255);
 			g_pRenderText->SetTextColor(0, 0, 0, 255);
-			g_pRenderText->RenderText(m_Pos.x + 94, m_Pos.y + 66, strLevelUpPoint, 80, 0, 3, 0);
+			if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelPoint)
+				g_pRenderText->RenderText(m_Pos.x + 94, m_Pos.y + 66, strLevelUpPoint, 80, 0, 3, 0);
 		}
 	}
 	else
 	{
 		g_pRenderText->SetTextColor(230, 230, 0, 255);
 		g_pRenderText->SetBgColor(0, 0, 0, 0);
-		g_pRenderText->RenderText(m_Pos.x + 18, m_Pos.y + 68, strLevel);
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelReset)
+			g_pRenderText->RenderText(m_Pos.x + 18, m_Pos.y + 68, strLevel);
 
 		if (CharacterAttribute->LevelUpPoint > 0)
 		{
@@ -893,7 +905,8 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 			g_pRenderText->SetFont(g_hFontBold);
 			g_pRenderText->SetTextColor(255, 138, 0, 255);
 			g_pRenderText->SetBgColor(0, 0, 0, 0);
-			g_pRenderText->RenderText(m_Pos.x + 110, m_Pos.y + 68, strLevelUpPoint);
+			if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelPoint)
+				g_pRenderText->RenderText(m_Pos.x + 110, m_Pos.y + 68, strLevelUpPoint);
 		}
 
 		g_pRenderText->SetFont(g_hFont);
@@ -905,17 +918,20 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 		g_pRenderText->SetFont(g_hFont);
 		g_pRenderText->SetTextColor(76, 197, 254, 255);
 		g_pRenderText->SetBgColor(0, 0, 0, 0);
-		g_pRenderText->RenderText(m_Pos.x + 18, m_Pos.y + 92, strPointProbability);
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+			g_pRenderText->RenderText(m_Pos.x + 18, m_Pos.y + 92, strPointProbability);
 
 		g_pRenderText->SetTextColor(76, 197, 254, 255);
 		g_pRenderText->SetBgColor(0, 0, 0, 0);
-		g_pRenderText->RenderText(m_Pos.x + 18, m_Pos.y + 104, strPoint);
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+			g_pRenderText->RenderText(m_Pos.x + 18, m_Pos.y + 104, strPoint);
 	}
 #endif
 #else
 	g_pRenderText->SetTextColor(230, 230, 0, 255);
 	g_pRenderText->SetBgColor(0, 0, 0, 0);
-	g_pRenderText->RenderText(m_Pos.x + 24, m_Pos.y + 62, strLevel);
+	if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelReset)
+		g_pRenderText->RenderText(m_Pos.x + 24, m_Pos.y + 62, strLevel);
 
 	g_pRenderText->SetFont(g_hFont);
 	g_pRenderText->SetTextColor(255, 255, 255, 255);
@@ -923,7 +939,8 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 	g_pRenderText->RenderText(m_Pos.x + 20, m_Pos.y + 80, strExp, 150);
 
 	g_pRenderText->SetTextColor(100, 150, 255, 255);
-	g_pRenderText->RenderText(m_Pos.x + 20, m_Pos.y + 90, strPoint, 150);
+	if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+		g_pRenderText->RenderText(m_Pos.x + 20, m_Pos.y + 90, strPoint, 150);
 
 
 	switch (Hero->PK)
@@ -949,7 +966,8 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 		break;
 	}
 
-	g_pRenderText->RenderText(m_Pos.x + 20, m_Pos.y + 100, strPoint, 150);
+	if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+		g_pRenderText->RenderText(m_Pos.x + 20, m_Pos.y + 100, strPoint, 150);
 
 	if (CharacterAttribute->PenaltyTimePK > 0 && CharacterAttribute->PenaltyTimePK != 0xFFFFFFFF)
 	{
@@ -960,11 +978,12 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 
 		sprintf_s(strPoint, GlobalText[2372], hours, minutes);
 
-		g_pRenderText->RenderText(m_Pos.x + 20, m_Pos.y + 110, strPoint, 150); //-- Remaining
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideStatusPoint)
+			g_pRenderText->RenderText(m_Pos.x + 20, m_Pos.y + 110, strPoint, 150); //-- Remaining
 	}
 
 
-	if (CharacterAttribute->LevelUpPoint > 0)
+	if (CharacterAttribute->LevelUpPoint > 0 && (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelPoint))
 	{
 		unicode::t_char strLevelUpPoint[128];
 
@@ -980,7 +999,8 @@ void SEASON3B::CNewUICharacterInfoWindow::RenderTableTexts()
 		g_pRenderText->SetFont(g_hFontBold);
 		g_pRenderText->SetBgColor(30, 110, 200, 255);
 		g_pRenderText->SetTextColor(0, 0, 0, 255);
-		g_pRenderText->RenderText(m_Pos.x + 93, m_Pos.y + 60, strLevelUpPoint, 80, 0, 3, 0);
+		if (!Look2Matrix::Active() || !Look2Matrix::Current().hideLevelPoint)
+			g_pRenderText->RenderText(m_Pos.x + 93, m_Pos.y + 60, strLevelUpPoint, 80, 0, 3, 0);
 	}
 #endif
 }

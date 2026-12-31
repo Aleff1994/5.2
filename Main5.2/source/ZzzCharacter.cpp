@@ -6,6 +6,11 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "FrameLoad.h"
+#include "ClientFrameRate.h"
+#include "Look2MatrixSettings.h"
+#include "AttackVisualClock.h"
+#include "WaterWorld.h"
 #include "MobileSpiritRender.h"
 #include "_enum.h"
 #include <eh.h>
@@ -14,7 +19,10 @@
 #include "ZzzOpenglUtil.h"
 #include "ZzzBMD.h"
 #include "CrowdMeshBudget.h"
+#include "MonsterDetailBudget.h"
 #include "CrowdDetailProfile.h"
+#include "CrowdSubmissionTrial.h"
+#include "CrowdMeshSubmission.h"
 #include "ZzzInfomation.h"
 #include "ZzzObject.h"
 #include "ZzzCharacter.h"
@@ -195,6 +203,8 @@ BOOL PlayMonsterSound(OBJECT* pObject)
 
 void SetPlayerStop(CHARACTER* c)
 {
+    if(WaterWorld::Swimming(c)){SetAction(&c->Object,PLAYER_WALK_SWIM);return;}
+
 	OBJECT* o = &c->Object;
 
 	c->Run = 0;
@@ -485,6 +495,8 @@ void SetPlayerStop(CHARACTER* c)
 
 void SetPlayerWalk(CHARACTER* c)
 {
+    if(WaterWorld::Swimming(c)){SetAction(&c->Object,c->Run>=40?PLAYER_RUN_SWIM:PLAYER_WALK_SWIM);return;}
+
 	OBJECT* o = &c->Object;
 
 	int bootsType = c->GetSkinModelIndex() + MODEL_BODY_BOOTS;
@@ -554,9 +566,9 @@ void SetPlayerWalk(CHARACTER* c)
 				pAction->PlaySpeed = 0.33f;
 
 			if (g_isCharacterBuff(o, eDeBuff_Freeze))
-				pAction->PlaySpeed *= timepow(0.5f);
+				pAction->PlaySpeed *= 0.5f;
 			else if (g_isCharacterBuff(o, eDeBuff_BlowOfDestruction))
-				pAction->PlaySpeed *= timepow(0.33f);
+				pAction->PlaySpeed *= 0.33f;
 		}
 
 		gmClientModels->GetPlayerModelAction(PLAYER_RAGE_UNI_RUN)->PlaySpeed = 0.34f;
@@ -572,9 +584,9 @@ void SetPlayerWalk(CHARACTER* c)
 				pAction->PlaySpeed = 0.34f;
 
 			if (g_isCharacterBuff(o, eDeBuff_Freeze))
-				pAction->PlaySpeed *= timepow(0.5f);
+				pAction->PlaySpeed *= 0.5f;
 			else if (g_isCharacterBuff(o, eDeBuff_BlowOfDestruction))
-				pAction->PlaySpeed *= timepow(0.33f);
+				pAction->PlaySpeed *= 0.33f;
 		}
 
 		gmClientModels->GetPlayerModelAction(PLAYER_CHANGE_UP)->PlaySpeed = 0.049f;
@@ -585,13 +597,13 @@ void SetPlayerWalk(CHARACTER* c)
 
 		if (g_isCharacterBuff(o, eDeBuff_Freeze))
 		{
-			gmClientModels->GetPlayerModelAction(PLAYER_RUN_RIDE_HORSE)->PlaySpeed *= timepow(0.5f);
-			gmClientModels->GetPlayerModelAction(PLAYER_DARKLORD_WALK)->PlaySpeed *= timepow(0.5f);
+			gmClientModels->GetPlayerModelAction(PLAYER_RUN_RIDE_HORSE)->PlaySpeed *= 0.5f;
+			gmClientModels->GetPlayerModelAction(PLAYER_DARKLORD_WALK)->PlaySpeed *= 0.5f;
 		}
 		else if (g_isCharacterBuff(o, eDeBuff_BlowOfDestruction))
 		{
-			gmClientModels->GetPlayerModelAction(PLAYER_RUN_RIDE_HORSE)->PlaySpeed *= timepow(0.33f);
-			gmClientModels->GetPlayerModelAction(PLAYER_DARKLORD_WALK)->PlaySpeed *= timepow(0.33f);
+			gmClientModels->GetPlayerModelAction(PLAYER_RUN_RIDE_HORSE)->PlaySpeed *= 0.33f;
+			gmClientModels->GetPlayerModelAction(PLAYER_DARKLORD_WALK)->PlaySpeed *= 0.33f;
 		}
 
 		int sc_type_helper = c->Helper.Type;
@@ -1828,6 +1840,7 @@ void CalcAddPosition(OBJECT* o, float x, float y, float z, vec3_t Position)
 
 void AttackEffect(CHARACTER* c)
 {
+    AttackVisualClock::Scope<steady_clock_> visualTick(c->AttackTime,c->GetKind()==KIND_MONSTER);
 	OBJECT* o = &c->Object;
 	BMD* b = gmClientModels->GetModel(o->Type);
 
@@ -2629,16 +2642,16 @@ bool CharacterAnimation(CHARACTER* c, OBJECT* o)
 			if (PlaySpeed < 0.f)
 				PlaySpeed = 0.f;
 			if (c->Change && o->CurrentAction >= MONSTER01_ATTACK1 && o->CurrentAction <= MONSTER01_ATTACK2)
-				PlaySpeed *= timepow(1.5f);
+				PlaySpeed *= 1.5f;
 			if (o->CurrentAction == PLAYER_SKILL_VITALITY && o->AnimationFrame > 6.f)
 			{
-				PlaySpeed /= timepow(2.f);
+				PlaySpeed /= 2.f;
 			}
 			else if ((o->CurrentAction == PLAYER_HIT_TELEPORT || o->CurrentAction == PLAYER_HIT_RIDE_TELEPORT
 				|| o->CurrentAction == PLAYER_FENRIR_ATTACK_DARKLORD_TELEPORT
 				) && o->AnimationFrame > 5.5f)
 			{
-				PlaySpeed /= timepow(10.f);
+				PlaySpeed /= 10.f;
 			}
 			else if (c->GetBaseClass() == CLASS_DARK_LORD &&
 				(o->CurrentAction == PLAYER_SKILL_FLASH || o->CurrentAction == PLAYER_HIT_RIDE_ATTACK_FLASH
@@ -2648,16 +2661,16 @@ bool CharacterAnimation(CHARACTER* c, OBJECT* o)
 			{
 				if (g_pPartyManager->IsPartyMemberChar(c) == false)
 				{
-					PlaySpeed /= timepow(2.f);
+					PlaySpeed /= 2.f;
 				}
 				else
 				{
-					PlaySpeed /= timepow(8.f);
+					PlaySpeed /= 8.f;
 				}
 			}
 			if (o->CurrentAction == PLAYER_SKILL_HELL_BEGIN)
 			{
-				PlaySpeed /= timepow(2.f);
+				PlaySpeed /= 2.f;
 			}
 			if (o->Type != MODEL_PLAYER)
 			{
@@ -2665,7 +2678,7 @@ bool CharacterAnimation(CHARACTER* c, OBJECT* o)
 				{
 				case MODEL_MONSTER01 + 64:
 					if (o->CurrentAction == MONSTER01_DIE && o->AnimationFrame > 6)
-						PlaySpeed *= timepow(4.0f);
+						PlaySpeed *= 4.0f;
 					break;
 				case MODEL_FACE:
 				case MODEL_FACE + 1:
@@ -2674,14 +2687,14 @@ bool CharacterAnimation(CHARACTER* c, OBJECT* o)
 				case MODEL_FACE + 4:
 				case MODEL_FACE + 5:
 				case MODEL_FACE + 6:
-					PlaySpeed *= timepow(2.0f);
+					PlaySpeed *= 2.0f;
 					break;
 				}
 			}
 			if (o->Type == MODEL_MONSTER01 + 87)
 			{
 				if (o->CurrentAction == MONSTER01_DIE)
-					PlaySpeed /= timepow(2.f);
+					PlaySpeed /= 2.f;
 			}
 		}
 
@@ -2743,36 +2756,41 @@ bool AttackStage(CHARACTER* c, OBJECT* o)
 	case Skill_Death_Stab_Proficiency:
 	case Skill_Death_Stab_Mastery:
 	{
+		constexpr float launchTime = 2.f;
+		constexpr float impactTime = 8.f;
+		const float attackTime = c->AttackTime._runvalue;
+		const float nextAttackTime = attackTime + timefac(1.f);
+		if (attackTime <= impactTime && nextAttackTime > impactTime && SceneFlag != LOG_IN_SCENE)
+			PlayBuffer(SOUND_SKILL_SWORD2);
+
+		if ((g_pOption == NULL || g_pOption->IsSkillEffectsEnabled()) &&
+			attackTime <= launchTime && nextAttackTime > launchTime)
+		{
+			vec3_t start = { o->Position[0] - 1550.f * attackSin,
+				o->Position[1] + 1550.f * attackCos, o->Position[2] + 128.f };
+			vec3_t contact = { o->Position[0] + 230.f * attackSin,
+				o->Position[1] - 230.f * attackCos, o->Position[2] + 86.f };
+			CHARACTER* target = gmCharacters->GetCharacter(c->TargetCharacter);
+			if (target && target != c && target->Object.Live && target->Dead == 0)
+			{
+				const OBJECT& enemy = target->Object;
+				const float dx = enemy.Position[0] - o->Position[0];
+				const float dy = enemy.Position[1] - o->Position[1];
+				if (dx * dx + dy * dy <= 380.f * 380.f && dx * attackSin - dy * attackCos >= -35.f)
+					Vector(enemy.Position[0], enemy.Position[1], enemy.Position[2] + 82.f, contact);
+			}
+			CreateJoint(MODEL_SPEARSKILL, start, contact, o->Angle, 18, NULL, 48.f);
+		}
+
 		BMD* pModel = gmClientModels->GetModel(o->Type);
 
 		if (pModel)
 		{
-			if (pModel->Bones[c->Weapon[Hand].LinkBone].Dummy || c->Weapon[Hand].LinkBone >= pModel->NumBones)
+			if (c->Weapon[Hand].LinkBone >= pModel->NumBones || pModel->Bones[c->Weapon[Hand].LinkBone].Dummy)
 			{
 				break;
 			}
 
-			if (c->AttackTime == 8)
-			{
-				if (SceneFlag != LOG_IN_SCENE)
-					PlayBuffer(SOUND_SKILL_SWORD2);
-			}
-
-			if (c->AttackTime > 2 && c->AttackTime <= 8)
-			{
-				for (int j = 0; j < 3; ++j)
-				{
-					vec3_t CurPos, TempPos;
-					VectorCopy(o->Position, CurPos);
-					CurPos[2] += 120.0f;
-
-					GetNearRandomPos(CurPos, 300, TempPos);
-					float fDistance = 1400.0f;
-					TempPos[0] += (-fDistance * attackSin);
-					TempPos[1] += (fDistance * attackCos);
-					CreateJointSync(MODEL_SPEARSKILL, TempPos, TempPos, o->Angle, 2, o, 40.0f);
-				}
-			}
 			if (c->AttackTime <= 8)
 			{
 				float fDistance = 300.0f;
@@ -2786,36 +2804,11 @@ bool AttackStage(CHARACTER* c, OBJECT* o)
 					o->m_vPosSword[1] += timefac(-fDistance * attackCos);
 				}
 			}
-			if (c->AttackTime > 6 && c->AttackTime <= 12)
+			if (c->AttackTime > 10 && c->AttackTime <= 12 && o->GetBoneTransform(c->Weapon[Hand].LinkBone))
 			{
-				vec3_t Position;
-				vec3_t Position2 = { 0.0f, 0.0f, 0.0f };
-
-				vec4_t* mtBone = o->GetBoneTransform(c->Weapon[Hand].LinkBone);
-
-				if (mtBone)
-				{
-					pModel->TransformPosition(mtBone, Position2, Position, true);
-
-					float fDistance = 100.0f + (float)((double)c->AttackTime - 8.f) * 10.0f;
-					Position[0] += timeNormalizer(fDistance * attackSin);
-					Position[1] += timeNormalizer(-fDistance * attackCos);
-
-					vec3_t Light = { 1.0f, 1.0f, 1.0f };
-					CreateEffectSync(MODEL_SPEAR, Position, o->Angle, Light, 1, o);
-					CreateEffectSync(MODEL_SPEAR, Position, o->Angle, Light, 1, o);
-
-					CHARACTER* tc = gmCharacters->GetCharacter(c->TargetCharacter);
-
-					if (tc)
-					{
-						OBJECT* to = &tc->Object;
-						if (c->AttackTime > 10 && to->Live)
-						{
-							to->m_byHurtByOneToOne = 35;
-						}
-					}
-				}
+				CHARACTER* tc = gmCharacters->GetCharacter(c->TargetCharacter);
+				if (tc && tc->Object.Live)
+					tc->Object.m_byHurtByOneToOne = 35;
 			}
 			if (c->AttackTime >= 12)
 			{
@@ -3269,8 +3262,20 @@ void PushingCharacter(CHARACTER* c, OBJECT* o)
 		}
 		else
 		{
-			o->Position[0] += timefac((((float)c->TargetX + 0.5f) * TERRAIN_SCALE - o->Position[0]) * Speed);
-			o->Position[1] += timefac((((float)c->TargetY + 0.5f) * TERRAIN_SCALE - o->Position[1]) * Speed);
+			if (DarkHorsePushVisual(c))
+			{
+				// The native jump lasts 16 updates even when the time scale is below
+				// one. Consume the residual by the last update, without overshooting.
+				const float remaining = 17.f - c->JumpTime;
+				const float step = (std::min)(1.f, (std::max)(1.f / remaining, static_cast<float>(timefac(Speed))));
+				o->Position[0] += ((c->TargetX + .5f) * TERRAIN_SCALE - o->Position[0]) * step;
+				o->Position[1] += ((c->TargetY + .5f) * TERRAIN_SCALE - o->Position[1]) * step;
+			}
+			else
+			{
+				o->Position[0] += timefac((((float)c->TargetX + 0.5f) * TERRAIN_SCALE - o->Position[0]) * Speed);
+				o->Position[1] += timefac((((float)c->TargetY + 0.5f) * TERRAIN_SCALE - o->Position[1]) * Speed);
+			}
 
 			if (o->Type != MODEL_BALL)
 				o->Position[2] = RequestTerrainHeight(o->Position[0], o->Position[1]);
@@ -4552,7 +4557,7 @@ void MoveCharacter(CHARACTER* c, OBJECT* o)
 				Position[1] = (float)(c->SkillY + 0.5f) * TERRAIN_SCALE;
 				Position[2] = RequestTerrainHeight(Position[0], Position[1]);
 
-				Vector(0.8f, 0.5f, 0.1f, Light);
+				Vector(.17f, .46f, .25f, Light);
 				CreateEffect(MODEL_FIRE, Position, o->Angle, Light, 6, NULL, 0);
 				CreateEffect(MODEL_FIRE, Position, o->Angle, Light, 6, NULL, 0);
 				PlayBuffer(SOUND_DEATH_POISON1);
@@ -4894,14 +4899,14 @@ void MoveCharacter(CHARACTER* c, OBJECT* o)
 				const bool localStorm = (Hero != NULL && o == &Hero->Object);
 				if (localStorm)
 				{
-				if (RealRenderFPS > 0.0f && RealRenderFPS < 34.0f) stormCount = 3;
-				else if (RealRenderFPS > 0.0f && RealRenderFPS < 46.0f) stormCount = 4;
+				if (RealRenderFPS > 0.0f && ClientFrameRate::DetailRate(RealRenderFPS) < 34.0f) stormCount = 3;
+				else if (RealRenderFPS > 0.0f && ClientFrameRate::DetailRate(RealRenderFPS) < 46.0f) stormCount = 4;
 				}
 				else
 				{
-				if (RealRenderFPS > 0.0f && RealRenderFPS < 30.0f) stormCount = 2;
-				else if (RealRenderFPS > 0.0f && RealRenderFPS < 40.0f) stormCount = 3;
-				else if (RealRenderFPS > 0.0f && RealRenderFPS < 52.0f) stormCount = 4;
+				if (RealRenderFPS > 0.0f && ClientFrameRate::DetailRate(RealRenderFPS) < 30.0f) stormCount = 2;
+				else if (RealRenderFPS > 0.0f && ClientFrameRate::DetailRate(RealRenderFPS) < 40.0f) stormCount = 3;
+				else if (RealRenderFPS > 0.0f && ClientFrameRate::DetailRate(RealRenderFPS) < 52.0f) stormCount = 4;
 				}
 
 				const float stormAngleStep = 360.0f / (float)stormCount;
@@ -5222,8 +5227,9 @@ void MoveCharacter(CHARACTER* c, OBJECT* o)
 					Angle[2] = o->Angle[2] - 90;
 					CreateEffect(MODEL_PIER_PART, Position, Angle, Pos, 0, to);
 
-					Vector(1.f, 0.6f, 0.3f, Light);
+					Vector(.92f, .69f, .45f, Light);
 					CreateEffect(MODEL_DARKLORD_SKILL, Position, o->Angle, Light, 0);
+					Vector(.63f, .38f, .20f, Light);
 					CreateEffect(MODEL_DARKLORD_SKILL, Position, o->Angle, Light, 1);
 				}
 				break;
@@ -6476,11 +6482,11 @@ float CharacterMoveSpeed(CHARACTER* c)
 
 	if (g_isCharacterBuff((&c->Object), eDeBuff_Freeze))
 	{
-		Speed *= timepow(0.5f);
+		Speed *= 0.5f;
 	}
 	else if (g_isCharacterBuff((&c->Object), eDeBuff_BlowOfDestruction))
 	{
-		Speed *= timepow(0.33f);
+		Speed *= 0.33f;
 	}
 	if (g_isCharacterBuff((&c->Object), eBuff_CursedTempleQuickness))
 	{
@@ -6587,7 +6593,7 @@ void MoveCharacterClient(CHARACTER* cc)
 {
 	// The invasion window reserves this key for its isolated 3D preview.
 	// It is rendered by CGMInvasionManager and must not enter world AI/effects.
-	if (cc->Key == -32000)
+	if (cc->Key == static_cast<WORD>(-32000))
 		return;
 
 	OBJECT* co = &cc->Object;
@@ -6607,7 +6613,9 @@ void MoveCharacterClient(CHARACTER* cc)
 		co->Visible = TestFrustrum2D(co->Position[0] * 0.01f, co->Position[1] * 0.01f, -20.f);
 
 		MoveMonsterClient(cc, co);
+        WaterWorld::Move(cc);
 		MoveCharacter(cc, co);
+        WaterWorld::Move(cc);
 		MoveCharacterVisual(cc, co);
 
 		battleCastle::MoveBattleCastleMonster(cc, co);
@@ -6628,7 +6636,7 @@ void MoveCharactersClient()
 	{
 		CHARACTER* tc = gmCharacters->GetCharacter(i);
 		OBJECT* to = &tc->Object;
-		if (tc->Key == -32000)
+		if (tc->Key == static_cast<WORD>(-32000))
 			continue;
 
 		if (to->Live && tc->Dead == 0 && to->Kind != KIND_TRAP)
@@ -6682,7 +6690,18 @@ void RenderGuild(OBJECT* o, int Type, vec3_t vPos)
 
 	R_ConcatTransforms(o->BoneTransform[26], Matrix, ParentMatrix);
 	glTranslatef(o->Position[0], o->Position[1], o->Position[2]);
-	RenderPlane3D(5.f, 7.f, ParentMatrix);
+	if (gmProtect->LookAndFeel == 2)
+	{
+		// Keep the mark attached to the arm and let nearer geometry occlude it.
+		glPushAttrib(GL_ENABLE_BIT | GL_POLYGON_BIT | GL_TEXTURE_BIT);
+		glDisable(GL_CULL_FACE);
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(-1.f, -1.f);
+		RenderPlane3D(7.5f, 10.5f, ParentMatrix);
+		glPopAttrib();
+	}
+	else
+		RenderPlane3D(5.f, 7.f, ParentMatrix);
 
 	glPopMatrix();
 	DisableCullFace();
@@ -6699,6 +6718,21 @@ void RenderBrightEffect(BMD* b, int Bitmap, int Link, float Scale, vec3_t Light,
 }
 
 
+class LegacyMeshArrayBatchScope
+{
+public:
+	explicit LegacyMeshArrayBatchScope(bool enabled) : m_enabled(enabled)
+	{
+		if (m_enabled) BeginLegacyMeshArrayBatch();
+	}
+	~LegacyMeshArrayBatchScope()
+	{
+		if (m_enabled) EndLegacyMeshArrayBatch();
+	}
+private:
+	bool m_enabled;
+};
+
 void RenderLinkObject(float x, float y, float z, CHARACTER* c, PART_t* f, int Type, int Level, int Option1, bool Link, bool Translate, int RenderType, bool bRightHandItem)
 {
 	CrowdDetailProfile::Scope detailProfile(c && f==&c->Wing ? CrowdDetailProfile::WingLink : CrowdDetailProfile::OtherLink);
@@ -6707,6 +6741,9 @@ void RenderLinkObject(float x, float y, float z, CHARACTER* c, PART_t* f, int Ty
 	vec3_t Angle, p, Position;
 
 	OBJECT* pObject = &c->Object;
+	if (Look2Matrix::Active() && SceneFlag == MAIN_SCENE && !Look2Matrix::Current().renderWeapon &&
+		pObject->Kind == KIND_PLAYER && pObject->Type == MODEL_PLAYER && Type >= MODEL_SWORD && Type < MODEL_HELM)
+		return;
 	BMD* pModel = gmClientModels->GetModel(Type);
 
 	if (pModel == NULL
@@ -7160,7 +7197,8 @@ void RenderLinkObject(float x, float y, float z, CHARACTER* c, PART_t* f, int Ty
 		pModel->CurrentAction = 1;
 	}
 
-	if ((!Link || (Type < MODEL_BOW || Type >= MODEL_BOW + MAX_ITEM_INDEX) || Type == (MODEL_BOW + 23) || (Type > (MODEL_BOW + 25) && WeaponKind == ItemKind2::BOW))
+	if (!pObject->EnableShadow &&
+		(!Link || (Type < MODEL_BOW || Type >= MODEL_BOW + MAX_ITEM_INDEX) || Type == (MODEL_BOW + 23) || (Type > (MODEL_BOW + 25) && WeaponKind == ItemKind2::BOW))
 		&& !g_isCharacterBuff(pObject, eDeBuff_Stun)
 		&& !g_isCharacterBuff(pObject, eDeBuff_Sleep))
 	{
@@ -7224,7 +7262,15 @@ void RenderLinkObject(float x, float y, float z, CHARACTER* c, PART_t* f, int Ty
 		RenderType |= RENDER_TEXTURE;
 	}
 
-	RenderPartObjectEffect(Object, Type, c->Light, pObject->Alpha, Level << 3, Option1, false, 0, RenderType);
+	{
+		// Keep the legacy arrays enabled across the passes of this linked item.
+		// End the batch before handling its independent effects below.
+		static const bool linkedMeshBatch = GetPrivateProfileIntA("Renderer", "LinkedMeshArrayBatch", 1, ".\\config.ini") != 0;
+		const int trialMode = CrowdSubmissionTrial::LinkedMesh().Mode();
+		const bool batchEnabled = trialMode < 0 ? linkedMeshBatch : trialMode == 1;
+		LegacyMeshArrayBatchScope meshBatch(batchEnabled && SceneFlag == MAIN_SCENE);
+		RenderPartObjectEffect(Object, Type, c->Light, pObject->Alpha, Level << 3, Option1, false, 0, RenderType);
+	}
 
 	float Luminosity;
 	vec3_t Light;
@@ -8598,6 +8644,17 @@ void RenderEye(OBJECT* o, int Left, int Right, float fSize = 1.0f)
 
 static bool g_CrowdPlayerLodEnabled = false;
 static int g_CrowdVisiblePlayerCount = 0;
+static bool g_CrowdWingBudgetActive = false;
+
+static bool ShouldOmitCrowdWing(CHARACTER* character, OBJECT* object)
+{
+    if (!g_CrowdWingBudgetActive || !UseReducedCrowdEquipmentGlow(object) ||
+        object->Kind != KIND_PLAYER || character == Hero || !Hero || character->Dead != 0)
+        return false;
+
+    const int target = Hero->TargetCharacter;
+    return target < 0 || target >= MAX_CHARACTERS_CLIENT || gmCharacters->GetCharacter(target) != character;
+}
 static const int MAX_CROWD_FULL_DETAIL_PLAYERS = 8;
 static const OBJECT* g_CrowdFullDetailPlayers[MAX_CROWD_FULL_DETAIL_PLAYERS] = {};
 static int g_CrowdFullDetailPlayerCount = 0;
@@ -8613,20 +8670,7 @@ static bool IsCrowdFullDetailPlayer(const OBJECT* o)
 	return false;
 }
 
-class LegacyMeshArrayBatchScope
-{
-public:
-	explicit LegacyMeshArrayBatchScope(bool enabled) : m_enabled(enabled)
-	{
-		if (m_enabled) BeginLegacyMeshArrayBatch();
-	}
-	~LegacyMeshArrayBatchScope()
-	{
-		if (m_enabled) EndLegacyMeshArrayBatch();
-	}
-private:
-	bool m_enabled;
-};
+
 
 static bool IsCrowdPlayerLodCharacter(CHARACTER* c, OBJECT* o, int Select)
 {
@@ -8647,7 +8691,11 @@ static bool IsCrowdPlayerLodCharacter(CHARACTER* c, OBJECT* o, int Select)
 	{
 		return false;
 	}
-	if (IsCrowdFullDetailPlayer(o))
+	if (IsCrowdFullDetailPlayer(o) ||
+		(Hero->TargetCharacter >= 0 && Hero->TargetCharacter < MAX_CHARACTERS_CLIENT &&
+			gmCharacters->GetCharacter(Hero->TargetCharacter) == c) ||
+		(SelectedCharacter >= 0 && SelectedCharacter < MAX_CHARACTERS_CLIENT &&
+			gmCharacters->GetCharacter(SelectedCharacter) == c))
 	{
 		return false;
 	}
@@ -8726,10 +8774,11 @@ static float GetAdaptiveShadowDistance(float configuredDistance, bool equipmentP
 	if (!settings.Adaptive || RealRenderFPS <= 0.0f)
 		return configuredDistance;
 
-	float scale = 1.0f;
-	if (RealRenderFPS < settings.CriticalFps)
+	if (FrameLoad::Level() >= 2 && equipmentPass) return (std::min)(configuredDistance, 420.f);
+    float scale = 1.0f;
+	if (ClientFrameRate::DetailRate(RealRenderFPS) < settings.CriticalFps)
 		scale = equipmentPass ? 0.40f : 0.55f;
-	else if (RealRenderFPS < settings.LowFps)
+	else if (ClientFrameRate::DetailRate(RealRenderFPS) < settings.LowFps)
 		scale = equipmentPass ? 0.65f : 0.78f;
 	else if (g_CrowdPlayerLodEnabled && equipmentPass)
 		scale = 0.80f;
@@ -8753,12 +8802,14 @@ static bool ShouldRenderMonsterShadow(CHARACTER* c, OBJECT* o, bool selected)
 	else if (g_VisibleMonsterCountForShadowLod >= 12)
 		distance = 1800.0f;
 
-	if (RealRenderFPS > 0.0f && RealRenderFPS < 40.0f)
+	if (RealRenderFPS > 0.0f && ClientFrameRate::DetailRate(RealRenderFPS) < 40.0f)
 		distance = (std::min)(distance, 900.0f);
-	else if (RealRenderFPS > 0.0f && RealRenderFPS < 52.0f)
+	else if (RealRenderFPS > 0.0f && ClientFrameRate::DetailRate(RealRenderFPS) < 52.0f)
 		distance = (std::min)(distance, 1400.0f);
 
-	// Boss-class golden monsters retain a useful silhouette at medium range.
+	if (FrameLoad::Level() >= 2) distance = (std::min)(distance, 750.f);
+    else if (FrameLoad::Level() == 1) distance = (std::min)(distance, 1050.f);
+    // Boss-class golden monsters retain a useful silhouette at medium range.
 	if (c->MonsterIndex >= 493 && c->MonsterIndex <= 502)
 		distance = (std::max)(distance, 1600.0f);
 
@@ -8843,6 +8894,12 @@ static void RenderPlayerEquipmentShadow(CHARACTER* c, OBJECT* o, bool Translate)
 
 static bool IsCrowdMeshBudgetEnabled(){static const bool enabled=GetPrivateProfileIntA("Renderer","CrowdPassBudget",1,".\\config.ini")!=0;return enabled;}
 static bool g_MonsterPassBudgetActive=false;
+static bool g_MonsterTextureOnly=false;
+static MonsterDetailBudget::Nearest<2> g_FullDetailMonsters;
+static MonsterDetailBudget::Nearest<2> g_MonsterShadowSelection;
+static bool g_MonsterShadowBudgetActive = false;
+static unsigned g_MonsterShadowsDrawn = 0;
+static unsigned g_MonsterShadowsSkipped = 0;
 static bool g_CrowdTextureOnly=false;
 static const OBJECT* g_ReducedCrowdGlowObject = NULL;
 
@@ -8868,7 +8925,7 @@ private:
 	const OBJECT* previous;
 };
 
-void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
+static void RenderCharacterImpl(CHARACTER* c, OBJECT* o, int Select, bool equipmentOnly)
 {
 	if (g_isCharacterBuff(o, eBuff_CrywolfNPCHide))
 	{
@@ -8989,10 +9046,18 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 		}
 	}
 
-	const bool crowdPlayerLod = IsCrowdPlayerLodCharacter(c, o, Select);
+	const bool crowdPlayerLod = !equipmentOnly && IsCrowdPlayerLodCharacter(c, o, Select);
 	CrowdEquipmentGlowScope equipmentGlowScope(o, crowdPlayerLod);
     const bool budgetMonster=g_MonsterPassBudgetActive && o->Kind==KIND_MONSTER && o->Type!=MODEL_PLAYER && !Select && c->Dead==0;
-    CrowdMeshBudget::Scope meshBudget(IsCrowdMeshBudgetEnabled() && (budgetMonster || crowdPlayerLod),g_CrowdTextureOnly && crowdPlayerLod && c->Dead==0);
+    const bool protectedMonster = g_FullDetailMonsters.Contains(o) ||
+        (Hero && Hero->TargetCharacter>=0 && Hero->TargetCharacter<MAX_CHARACTERS_CLIENT && gmCharacters->GetCharacter(Hero->TargetCharacter)==c) ||
+        (SelectedCharacter>=0 && SelectedCharacter<MAX_CHARACTERS_CLIENT && gmCharacters->GetCharacter(SelectedCharacter)==c);
+    const bool monsterTextureOnly=budgetMonster && g_MonsterTextureOnly && !protectedMonster;
+    static const bool keepCrowdPrimaryGlow = GetPrivateProfileIntA("Renderer", "CrowdKeepPrimaryGlow", 1, ".\\config.ini") != 0;
+    const bool backgroundTextureOnly = g_CrowdTextureOnly && crowdPlayerLod && c->Dead == 0;
+    CrowdMeshBudget::Scope meshBudget(IsCrowdMeshBudgetEnabled() && (budgetMonster || crowdPlayerLod),
+        monsterTextureOnly || backgroundTextureOnly,
+        keepCrowdPrimaryGlow && g_CrowdTextureOnly && crowdPlayerLod && g_pOption->GetRenderGlow(), budgetMonster);
 	// Refresh attachment anchors every frame: cloth/wings consume these bones
 	// and the shared model origin/light/scale immediately below.
 	if (byRender == CHARACTER_ANIMATION)
@@ -9000,7 +9065,7 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 
 	if (g_pOption->GetRenderEffect() == true)
 	{
-		if (o->Alpha >= 0.5f && c->HideShadow == false && !crowdPlayerLod)
+		if (g_pOption->GetRenderShadows() && (!Look2Matrix::Active() || Look2Matrix::Current().playerShadow) && o->Alpha >= 0.5f && !c->HideShadow && !crowdPlayerLod)
 		{
 			if (World != WD_10HEAVEN && (o->Type == MODEL_PLAYER) && ShouldRenderPlayerBaseShadow(c, o) &&
 				(!(MODEL_HELPER + 2 <= c->Helper.Type && c->Helper.Type <= MODEL_HELPER + 3) || c->SafeZone) &&
@@ -9022,7 +9087,7 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 				// The simple body silhouette is enough for background crowd members.
 				// Weapons, shields and wings remain visible normally, but their extra
 				// projected mesh passes are reserved for full-detail players.
-				if (!crowdPlayerLod)
+				if (!g_CrowdWingBudgetActive && (!Look2Matrix::Active() || Look2Matrix::Current().playerShadow >= 2))
 					RenderPlayerEquipmentShadow(c, o, Translate);
 				o->EnableShadow = false;
 				EndLegacyCharacterShadowGroup();
@@ -9092,9 +9157,19 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 			if (o->Type != MODEL_MONSTER01 + 60 && o->Type != MODEL_MONSTER01 + 61
 				&& !(o->Type >= MODEL_FACE && o->Type <= MODEL_FACE + 6))
 			{
-				o->EnableShadow = true;
-				RenderPartObject(&c->Object, o->Type, NULL, c->Light, o->Alpha, 0, 0, 0, false, false, Translate);
-				o->EnableShadow = false;
+                const bool keepProjection = !g_MonsterShadowBudgetActive || o->Kind != KIND_MONSTER ||
+                    Select || protectedMonster || g_MonsterShadowSelection.Contains(o);
+                if (keepProjection && g_pOption->GetRenderShadows() && (!Look2Matrix::Active() || Look2Matrix::Current().monsterShadow))
+                {
+                    ++g_MonsterShadowsDrawn;
+                    o->EnableShadow = true;
+                    RenderPartObject(&c->Object, o->Type, NULL, c->Light, o->Alpha, 0, 0, 0, false, false, Translate);
+                    o->EnableShadow = false;
+                }
+                else
+                {
+                    ++g_MonsterShadowsSkipped;
+                }
 			}
 			if (c->MonsterIndex == 232 || c->MonsterIndex == 233)
 			{
@@ -9381,7 +9456,7 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 		RenderLinkObject(0.f, 0.f, 0.f, c, w, w->Type, 0, 0, true, true);
 		o->Scale = TempScale;
 	}
-	else if (c->MonsterIndex == 135)
+	else if (c->MonsterIndex == 135 && c->Key != static_cast<WORD>(-32000))
 	{
 		RenderPartObjectBodyColor(b, o, o->Type, o->Alpha, RENDER_BRIGHT | RENDER_EXTRA, 1.0f);
 	}
@@ -10082,11 +10157,11 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 
 		if (gMapManager->InChaosCastle() == false)
 		{
-			if (!crowdPlayerLod && c->GuildMarkIndex >= 0 && o->Type == MODEL_PLAYER && o->Alpha != 0.0f
+			if (!equipmentOnly && (!crowdPlayerLod || gmProtect->LookAndFeel == 2) && c->GuildMarkIndex >= 0 && o->Type == MODEL_PLAYER && o->Alpha != 0.0f
 				&& (c->GuildMarkIndex == MARK_EDIT || g_GuildCache.IsExistGuildMark(GuildMark[c->GuildMarkIndex].Key) == TRUE)
 				&& (!g_isCharacterBuff(o, eBuff_Cloaking)))
 			{
-				CreateGuildMark(c->GuildMarkIndex);
+				CreateGuildMark(c->GuildMarkIndex, gmProtect->LookAndFeel == 2);
 
 				if (c->GetBaseClass() == CLASS_RAGEFIGHTER)
 				{
@@ -10146,7 +10221,7 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 		}
 	}
 
-	if (!gMapManager->InChaosCastle() && !(gMapManager->IsCursedTemple() && !c->SafeZone))
+	if (!equipmentOnly && !gMapManager->InChaosCastle() && !(gMapManager->IsCursedTemple() && !c->SafeZone))
 	{
 		if (g_pOption->GetRenderGlow())
 		{
@@ -10202,7 +10277,7 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 
 	if (!Bind)
 	{
-		if (!g_isCharacterBuff(o, eBuff_Cloaking)
+		if (!equipmentOnly && !g_isCharacterBuff(o, eBuff_Cloaking)
 			&& (g_isCharacterBuff(o, eBuff_AddCriticalDamage)
 				|| g_isCharacterBuff(o, EFFECT_GREATER_CRITICAL_DAMAGE_EXTENDED))
 			&& o->Kind == KIND_PLAYER
@@ -10276,6 +10351,14 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 			}
 
 			PART_t* w = &c->Weapon[i];
+
+			// Skip the staff attachment on idle background Kunduns under the monster pass budget.
+			if (monsterTextureOnly && c->MonsterIndex == 275 && w->Type == MODEL_STAFF + 11 &&
+				(o->CurrentAction == MONSTER01_STOP1 || o->CurrentAction == MONSTER01_STOP2 ||
+				 o->CurrentAction == MONSTER01_WALK))
+			{
+				continue;
+			}
 
 			int weapon02Kind2 = GMItemMng->GetKind2(w->Type - MODEL_ITEM);
 
@@ -10389,7 +10472,10 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 				}
 
 				if (g_CMonkSystem.IsSwordformGloves(w->Type))
-					g_CMonkSystem.RenderSwordformGloves(c, w->Type, i, o->Alpha, Translate, Select);
+				{
+					if (!Look2Matrix::Active() || Look2Matrix::Current().renderWeapon)
+						g_CMonkSystem.RenderSwordformGloves(c, w->Type, i, o->Alpha, Translate, Select);
+				}
 				else
 					RenderLinkObject(0.f, 0.f, 0.f, c, w, w->Type, w->Level, w->Option1, false, Translate);
 
@@ -10410,7 +10496,7 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 					Vector(Luminosity * 0.3f, Luminosity * 0.3f, Luminosity * 0.3f, Light);
 				}
 				float Scale;
-				if (c->PK < PVP_MURDERER2 && c->Level != 4)
+				if (!equipmentOnly && c->PK < PVP_MURDERER2 && c->Level != 4)
 				{
 					bool Success = true;
 
@@ -10694,6 +10780,9 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 			}
 		}
 	}
+	// Equipment meshes are already drawn. Skip the world-only character visuals.
+	if (equipmentOnly) return;
+
 	switch (o->Type)
 	{
 	case MODEL_PLAYER:
@@ -11671,6 +11760,51 @@ void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
 	}
 }
 
+void RenderCharacter(CHARACTER* c, OBJECT* o, int Select)
+{
+	RenderCharacterImpl(c, o, Select, false);
+}
+
+namespace
+{
+	bool g_RenderingRankingPhoto = false;
+}
+
+bool IsRenderingRankingPhoto()
+{
+	return g_RenderingRankingPhoto;
+}
+
+void RenderRankingPhotoCharacter(CHARACTER* c, OBJECT* o)
+{
+	g_RenderingRankingPhoto = true;
+	RenderCharacterImpl(c, o, 0, true);
+	g_RenderingRankingPhoto = false;
+}
+bool ShouldReduceBossSkillLayers(const OBJECT* boss)
+{
+	if (!Hero || RealRenderFPS <= 0.f || ClientFrameRate::DetailRate(RealRenderFPS) >= 57.f)
+		return false;
+
+	const float dx = boss->Position[0] - Hero->Object.Position[0];
+	const float dy = boss->Position[1] - Hero->Object.Position[1];
+	const float fullDetailDistance = 6.f * TERRAIN_SCALE;
+	if (dx * dx + dy * dy <= fullDetailDistance * fullDetailDistance)
+		return false;
+
+	const int protectedIndices[] = { Hero->TargetCharacter, SelectedCharacter };
+	for (const int index : protectedIndices)
+	{
+		if (index >= 0 && index < MAX_CHARACTERS_CLIENT)
+		{
+			const CHARACTER* character = gmCharacters->GetCharacter(index);
+			if (character && &character->Object == boss)
+				return false;
+		}
+	}
+	return true;
+}
+
 void RenderCharactersClient()
 {
     CrowdMeshBudget::BeginFrame();
@@ -11680,6 +11814,7 @@ void RenderCharactersClient()
 	// derruba o FPS. Este LOD atua apenas na malha sobreposta; glow, nomes, HP,
 	// selecao e a logica dos monstros continuam normais.
 	int visibleMonsterCount = 0;
+	int visibleKundunCount = 0;
 	int visiblePlayerCount = 0;
 	for (int i = 0; i < MAX_CHARACTERS_CLIENT; ++i)
 	{
@@ -11693,20 +11828,86 @@ void RenderCharactersClient()
 			else if(countChar->Object.Kind==KIND_MONSTER)
 			{
 				++visibleMonsterCount;
+				if (countChar->MonsterIndex == 275)
+					++visibleKundunCount;
 			}
 		}
 	}
     const bool passBudget=IsCrowdMeshBudgetEnabled();
+    const bool denseKundunCrowd = visibleKundunCount >= 30;
     if(!passBudget || visibleMonsterCount<4)g_MonsterPassBudgetActive=false;
-    else if(RealRenderFPS>0.f && RealRenderFPS<58.f)g_MonsterPassBudgetActive=true;
-    else if(visibleMonsterCount<6 && RealRenderFPS>=59.5f)g_MonsterPassBudgetActive=false;
+    else if(denseKundunCrowd || (RealRenderFPS>0.f && ClientFrameRate::DetailRate(RealRenderFPS)<58.f))g_MonsterPassBudgetActive=true;
+    else if(visibleMonsterCount<6 && ClientFrameRate::DetailRate(RealRenderFPS)>=59.5f)g_MonsterPassBudgetActive=false;
+    static const bool monsterMaterialLod=GetPrivateProfileIntA("Renderer","MonsterCrowdMaterialLOD",1,".\\config.ini")!=0;
+    g_MonsterTextureOnly=MonsterDetailBudget::Update(g_MonsterTextureOnly,monsterMaterialLod && passBudget,visibleMonsterCount,RealRenderFPS);
+    if (denseKundunCrowd && passBudget && monsterMaterialLod)
+        g_MonsterTextureOnly = true;
+    static const bool monsterShadowBudget = GetPrivateProfileIntA("Renderer", "MonsterCrowdShadowBudget", 1, ".\\config.ini") != 0;
     g_VisibleMonsterCountForShadowLod = visibleMonsterCount;
+    // Players also consume the render budget, especially with equipment and wings.
+    // Keep separate entry and exit thresholds to avoid pulsing shadows.
+    const int visibleCrowdCount = visibleMonsterCount + visiblePlayerCount;
+    const bool shadowCrowdEntering = visibleMonsterCount >= 24 ||
+        (visibleMonsterCount >= 4 && visibleCrowdCount >= 36);
+    const bool shadowCrowdRemaining = visibleMonsterCount >= 20 ||
+        (visibleMonsterCount >= 3 && visibleCrowdCount >= 32);
+    g_MonsterShadowBudgetActive = monsterShadowBudget && Hero &&
+        (g_MonsterShadowBudgetActive ? shadowCrowdRemaining :
+            shadowCrowdEntering && RealRenderFPS > 0.f && ClientFrameRate::DetailRate(RealRenderFPS) < 55.f);
+    g_MonsterShadowSelection.Clear();
+    g_MonsterShadowsDrawn = 0;
+    g_MonsterShadowsSkipped = 0;
+    g_FullDetailMonsters.Clear();
+    if ((g_MonsterTextureOnly || g_MonsterShadowBudgetActive) && Hero) {
+        for(int i=0;i<MAX_CHARACTERS_CLIENT;++i){
+            CHARACTER* candidate=gmCharacters->GetCharacter(i);
+            if(!candidate || candidate->Dead!=0 || !candidate->Object.Live || !candidate->Object.Visible ||
+               candidate->Object.Kind!=KIND_MONSTER || candidate->Object.Type==MODEL_PLAYER)continue;
+            const float dx=candidate->Object.Position[0]-Hero->Object.Position[0];
+            const float dy=candidate->Object.Position[1]-Hero->Object.Position[1];
+            const float distanceSquared = dx * dx + dy * dy;
+            if (g_MonsterTextureOnly)
+                g_FullDetailMonsters.Add(&candidate->Object, distanceSquared);
+            if (g_MonsterShadowBudgetActive && candidate->Object.Alpha >= 0.3f &&
+                ShouldRenderMonsterShadow(candidate, &candidate->Object, false))
+                g_MonsterShadowSelection.Add(&candidate->Object, distanceSquared);
+        }
+    }
 	g_VisibleCharacterCountForShadowLod = visibleMonsterCount + visiblePlayerCount;
 	g_CrowdVisiblePlayerCount = visiblePlayerCount;
-    static const bool textureOnlyEnabled=GetPrivateProfileIntA("Renderer","CrowdTextureOnly",1,".\\config.ini")!=0;
-    if(!textureOnlyEnabled || !passBudget || visiblePlayerCount<16)g_CrowdTextureOnly=false;
-    // Enter before the first crowded frame misses its budget; retain until below 16.
-    else if(visiblePlayerCount>=20)g_CrowdTextureOnly=true;
+    static const bool adaptiveWingsAllPresets = GetPrivateProfileIntA(
+        "Renderer", "AdaptiveCrowdWingsAllPresets", 0, ".\\config.ini") != 0;
+    const bool adaptiveWings = g_pOption && !g_pOption->IsWingsEnabled() && (adaptiveWingsAllPresets || g_pOption->GetRenderLevel() <= 1);
+    // Average recent frame intervals so a single stall cannot change wing detail.
+    static double crowdFrameMs = 0.0;
+    static int crowdWingWorld = -1;
+    const bool monitorWings = SceneFlag == MAIN_SCENE && adaptiveWings && visiblePlayerCount >= 30;
+    if (!monitorWings || crowdWingWorld != World)
+    {
+        crowdFrameMs = 0.0;
+        g_CrowdWingBudgetActive = false;
+        crowdWingWorld = World;
+    }
+    if (monitorWings && DeltaT > 0.0 && DeltaT < 0.10)
+    {
+        const double frameMs = DeltaT * 1000.0;
+        crowdFrameMs = crowdFrameMs > 0.0 ? crowdFrameMs * 0.95 + frameMs * 0.05 : 16.67;
+        // Retain the budget while the crowd remains, avoiding wings flickering
+        // as the resulting improvement brings the client back near 60 FPS.
+        if (visiblePlayerCount >= 36 && crowdFrameMs > 18.2)
+            g_CrowdWingBudgetActive = true;
+    }
+    static const bool textureOnlyEnabled = GetPrivateProfileIntA("Renderer", "CrowdTextureOnly", 1, ".\\config.ini") != 0;
+    static const int textureOnlyStart = []()
+    {
+        const int configured = GetPrivateProfileIntA("Renderer", "CrowdTextureOnlyStart", 20, ".\\config.ini");
+        return (std::max)(8, (std::min)(40, configured));
+    }();
+    // Keep four players of hysteresis to avoid switching effects at the boundary.
+    if (!textureOnlyEnabled || !passBudget || visiblePlayerCount < textureOnlyStart - 4)
+        g_CrowdTextureOnly = false;
+    else if (visiblePlayerCount >= textureOnlyStart)
+        g_CrowdTextureOnly = true;
 	// Never hide live monsters to gain FPS.  Frustum culling still removes only
 	// objects outside the camera and the remaining LODs reduce detail, not count.
 	static const bool crowdLodAllowed = false;
@@ -11718,9 +11919,9 @@ void RenderCharactersClient()
 		crowdLodEnabled = false;
 	else if (visibleMonsterCount < 16)
 		crowdLodEnabled = false;
-	else if (FPS < 48.0f)
+	else if (ClientFrameRate::DetailRate(FPS) < 48.0f)
 		crowdLodEnabled = true;
-	else if (FPS > 55.0f)
+	else if (ClientFrameRate::DetailRate(FPS) > 55.0f)
 		crowdLodEnabled = false;
 
 	// Reduce only secondary equipment-glow, animation and equipment-shadow work
@@ -11730,9 +11931,9 @@ void RenderCharactersClient()
 	static bool reduceDistantCrowdGlow = false;
 	if (visiblePlayerCount < 6)
 		reduceDistantCrowdGlow = false;
-	else if (visiblePlayerCount >= 16 || FPS < 56.0f)
+	else if (visiblePlayerCount >= 16 || ClientFrameRate::DetailRate(FPS) < 56.0f)
 		reduceDistantCrowdGlow = true;
-	else if (FPS > 59.0f)
+	else if (ClientFrameRate::DetailRate(FPS) > 59.0f)
 		reduceDistantCrowdGlow = false;
 	g_CrowdPlayerLodEnabled = reduceDistantCrowdGlow;
 
@@ -11742,10 +11943,10 @@ void RenderCharactersClient()
 		// Keep the nearest players detailed and shed only repeated secondary
 		// equipment/glow work as the frame approaches the 60 FPS target.
 		// Base models, bots, mobs, bosses, names and gameplay remain visible.
-		const int pressureBudget = (FPS < 50.0f) ? 1 : ((FPS < 56.0f) ? 2 : 3);
+		const int pressureBudget = (ClientFrameRate::DetailRate(FPS) < 50.0f) ? 1 : ((ClientFrameRate::DetailRate(FPS) < 56.0f) ? 2 : 3);
 		const int fullDetailBudget = (visiblePlayerCount >= 30)
 			? ((visiblePlayerCount >= 40) ? 1 : 2)
-			: ((visiblePlayerCount >= 20) ? ((FPS < 50.0f) ? 1 : ((FPS < 56.0f) ? 2 : 3)) : pressureBudget);
+			: ((visiblePlayerCount >= 20) ? ((ClientFrameRate::DetailRate(FPS) < 50.0f) ? 1 : ((ClientFrameRate::DetailRate(FPS) < 56.0f) ? 2 : 3)) : pressureBudget);
 		float fullDetailDistanceSq[MAX_CROWD_FULL_DETAIL_PLAYERS] = {};
 
 		for (int i = 0; i < MAX_CHARACTERS_CLIENT; ++i)
@@ -11784,10 +11985,10 @@ void RenderCharactersClient()
 		}
 	}
 
-	const bool heavyBossCrowd = visibleMonsterCount >= 32 && FPS < 50.0f;
+	const bool heavyBossCrowd = visibleMonsterCount >= 32 && ClientFrameRate::DetailRate(FPS) < 50.0f;
 	const int maxMeshesPerCell = heavyBossCrowd
 		? bossCrowdMaxPerCell
-		: ((FPS < 40.0f) ? 2 : 3);
+		: ((ClientFrameRate::DetailRate(FPS) < 40.0f) ? 2 : 3);
 	BYTE renderedPerCell[64 * 64] = { 0 };
 
 	struct CrowdTypeSample
@@ -11804,6 +12005,9 @@ void RenderCharactersClient()
 	int sampledKunduns = 0;
 	int sampledCharacters = 0;
 	double sampledCharacterMs = 0.0;
+	double sampledPlayerMs = 0.0;
+	double sampledMonsterMs = 0.0;
+	double sampledKundunMs = 0.0;
 	struct ExactPoseGroup
 	{
 		int Model;
@@ -11824,11 +12028,30 @@ void RenderCharactersClient()
 	// This makes the real model bottleneck measurable with negligible overhead.
 	static const bool characterProfileEnabled =
 		GetPrivateProfileIntA("Renderer", "Stats", 0, ".\\config.ini") != 0;
-	const bool sampleCrowdFrame = characterProfileEnabled &&
-		(nextCrowdProfile == 0 || (LONG)(crowdProfileNow - nextCrowdProfile) >= 0);
-	if (sampleCrowdFrame)
-		nextCrowdProfile = crowdProfileNow + 5000;
-	CrowdDetailProfile::Begin(sampleCrowdFrame);
+	static DWORD nextDetailPoll = 0;
+    static bool crowdDetailEnabled = false;
+    if (visiblePlayerCount >= 16 &&
+        (nextDetailPoll == 0 || static_cast<LONG>(crowdProfileNow - nextDetailPoll) >= 0))
+    {
+        nextDetailPoll = crowdProfileNow + 1000;
+        crowdDetailEnabled = GetPrivateProfileIntA("Renderer", "CrowdDetailLog", 0, ".\\config.ini") != 0;
+    }
+    const bool sampleDetailFrame = (characterProfileEnabled || (visiblePlayerCount >= 16 && crowdDetailEnabled)) &&
+        (nextCrowdProfile == 0 || static_cast<LONG>(crowdProfileNow - nextCrowdProfile) >= 0);
+    const bool sampleCrowdFrame = characterProfileEnabled && sampleDetailFrame;
+    if (sampleDetailFrame)
+        nextCrowdProfile = crowdProfileNow + 5000;
+    CrowdDetailProfile::Begin(sampleDetailFrame);
+    const CrowdMeshSubmission::Scope meshSubmission(SceneFlag == MAIN_SCENE && (visiblePlayerCount >= 16 || g_CrowdTextureOnly));
+    static const bool submissionTrialEnabled=GetPrivateProfileIntA("Renderer","CrowdSubmissionTrial",0,".\\config.ini")!=0;
+    CrowdSubmissionTrial::Get().Begin(submissionTrialEnabled && SceneFlag == MAIN_SCENE,crowdProfileNow,World,visiblePlayerCount,visibleMonsterCount);
+    static const bool linkedTrialEnabled = GetPrivateProfileIntA("Renderer", "LinkedMeshArrayTrial", 0, ".\\config.ini") != 0;
+    const bool testLinkedMesh = linkedTrialEnabled && !submissionTrialEnabled && SceneFlag == MAIN_SCENE &&
+        World == WD_2DEVIAS && visiblePlayerCount == 14 &&
+        visibleMonsterCount >= CrowdSubmissionTrial::LinkedMinMonsters &&
+        visibleMonsterCount <= CrowdSubmissionTrial::LinkedMaxMonsters;
+    CrowdSubmissionTrial::LinkedMesh().Begin(testLinkedMesh,crowdProfileNow,World,visiblePlayerCount,visibleMonsterCount);
+    const auto submissionTrialStart=std::chrono::steady_clock::now();
 
 	for (int i = 0; i < MAX_CHARACTERS_CLIENT; ++i)
 	{
@@ -11965,10 +12188,20 @@ void RenderCharactersClient()
 					++sampledCharacters;
 					sampledCharacterMs += renderMs;
 					if (o->Kind == KIND_PLAYER && o->Type == MODEL_PLAYER)
+					{
 						++sampledPlayers;
-					// Hellas maps monster 275 to the actual Kundun model (64).
-					if (o->Kind == KIND_MONSTER && c->MonsterIndex == 275)
-						++sampledKunduns;
+						sampledPlayerMs += renderMs;
+					}
+					if (o->Kind == KIND_MONSTER)
+					{
+						sampledMonsterMs += renderMs;
+						// Hellas maps monster 275 to the Kundun model.
+						if (c->MonsterIndex == 275)
+						{
+							++sampledKunduns;
+							sampledKundunMs += renderMs;
+						}
+					}
 					int sampleIndex = -1;
 					for (int sample = 0; sample < crowdSampleCount; ++sample)
 					{
@@ -12002,10 +12235,15 @@ void RenderCharactersClient()
 	}
 
 	static DWORD lastBudgetLog=0;
-	CrowdDetailProfile::End(crowdProfileNow,World,visiblePlayerCount,RealRenderFPS);
+	const auto renderEnd = std::chrono::steady_clock::now();
+	const double characterRenderMs = std::chrono::duration<double,std::milli>(renderEnd-submissionTrialStart).count();
+	const DWORD trialEnd = GetTickCount();
+	CrowdSubmissionTrial::Get().End(trialEnd,characterRenderMs,RealRenderFPS);
+	CrowdSubmissionTrial::LinkedMesh().End(trialEnd,characterRenderMs,RealRenderFPS);
+    CrowdDetailProfile::End(crowdProfileNow,World,visiblePlayerCount,RealRenderFPS);
     if(sampleCrowdFrame && crowdProfileNow-lastBudgetLog>=5000){
         lastBudgetLog=crowdProfileNow;const CrowdMeshBudget::Counters& stats=CrowdMeshBudget::Stats();
-        FILE* log=fopen("FrameBudget.log","a");if(log){fprintf(log,"Time=%lu World=%d Monsters=%d Players=%d MonsterBudget=%d CrowdTextureOnly=%d SkippedPasses=%u SkippedGlowCalls=%u SkippedFaces=%llu FlatShadowSamples=%llu FullShadowSamples=%llu GpuBaseIndexDraws=%u ClientBaseIndexDraws=%u ClientSmallMeshDraws=%u FPS=%.2f\n",crowdProfileNow,World,visibleMonsterCount,visiblePlayerCount,g_MonsterPassBudgetActive?1:0,g_CrowdTextureOnly?1:0,stats.skippedPasses,stats.skippedSecondaryCalls,stats.skippedFaces,stats.flatShadowSamples,stats.fullShadowSamples,stats.gpuBaseIndexDraws,stats.clientBaseIndexDraws,stats.clientSmallMeshDraws,RealRenderFPS);fclose(log);}
+        FILE* log=fopen("FrameBudget.log","a");if(log){fprintf(log,"Time=%lu World=%d Monsters=%d Players=%d MonsterBudget=%d MonsterTextureOnly=%d MonsterShadowBudget=%d MonsterShadowsDrawn=%u MonsterShadowsSkipped=%u CrowdTextureOnly=%d SkippedPasses=%u SkippedGlowCalls=%u SkippedBodyGlowPasses=%u SkippedFaces=%llu FlatShadowSamples=%llu FullShadowSamples=%llu GpuBaseIndexDraws=%u ClientBaseIndexDraws=%u ClientSmallMeshDraws=%u SkippedIndexUnbinds=%u DirectPositionDraws=%u SkippedGlowPointerSetups=%u StreamResets=%u StreamBytes=%u PaletteVertices=%u LegacyVertices=%u DeferredNormals=%u ComputedDeferredNormals=%u FPS=%.2f\n",crowdProfileNow,World,visibleMonsterCount,visiblePlayerCount,g_MonsterPassBudgetActive?1:0,g_MonsterTextureOnly?1:0,g_MonsterShadowBudgetActive?1:0,g_MonsterShadowsDrawn,g_MonsterShadowsSkipped,g_CrowdTextureOnly?1:0,stats.skippedPasses,stats.skippedSecondaryCalls,stats.skippedBodyGlowPasses,stats.skippedFaces,stats.flatShadowSamples,stats.fullShadowSamples,stats.gpuBaseIndexDraws,stats.clientBaseIndexDraws,stats.clientSmallMeshDraws,stats.skippedIndexUnbinds,stats.directPositionDraws,stats.skippedGlowPointerSetups,stats.streamResets,stats.streamBytes,stats.paletteVertices,stats.legacyVertices,stats.deferredNormals,stats.computedDeferredNormals,RealRenderFPS);fclose(log);}
     }
     if (sampleCrowdFrame && crowdSampleCount > 0)
 	{
@@ -12016,9 +12254,10 @@ void RenderCharactersClient()
 		{
 			char summary[384];
 			const int summaryLength = _snprintf_s(summary, sizeof(summary), _TRUNCATE,
-				"Time=%lu World=%d Summary=1 RenderedCharacters=%d RenderedPlayers=%d RenderedKunduns=%d CharacterCPUms=%.3f PlayerCrowdLOD=%d FPS=%.0f\r\n",
+				"Time=%lu World=%d Summary=1 RenderedCharacters=%d RenderedPlayers=%d RenderedKunduns=%d CharacterCPUms=%.3f PlayerCPUms=%.3f MonsterCPUms=%.3f KundunCPUms=%.3f PlayerCrowdLOD=%d FPS=%.0f\r\n",
 				crowdProfileNow, World, sampledCharacters, sampledPlayers,
-				sampledKunduns, sampledCharacterMs, g_CrowdPlayerLodEnabled ? 1 : 0, FPS);
+				sampledKunduns, sampledCharacterMs, sampledPlayerMs, sampledMonsterMs,
+				sampledKundunMs, g_CrowdPlayerLodEnabled ? 1 : 0, FPS);
 			DWORD summaryWritten = 0;
 			WriteFile(file, summary, static_cast<DWORD>((std::max)(summaryLength, 0)),
 				&summaryWritten, nullptr);
@@ -15702,14 +15941,17 @@ bool RenderCharacterBackItem(CHARACTER* c, OBJECT* o, bool bTranslate)
 
 				CUSTOM_WING_INFO* fw = GMItemWings->Find(w->Type - MODEL_ITEM);
 
-				if (w->Type == (MODEL_WING + 40) || w->Type == (MODEL_WING + 50) || (fw && fw->ModelLinkType != 0))
+				if (!ShouldOmitCrowdWing(c, o))
 				{
-					w->LinkBone = 19;
-					RenderLinkObject(0.0, 0.0, 15.0, c, w, w->Type, w->Level, w->Option1, true, bTranslate, 0, true);
-				}
-				else
-				{
-					RenderLinkObject(0.0, 0.0, 15.0, c, w, w->Type, w->Level, w->Option1, false, bTranslate, 0, true);
+					if (w->Type == (MODEL_WING + 40) || w->Type == (MODEL_WING + 50) || (fw && fw->ModelLinkType != 0))
+					{
+						w->LinkBone = 19;
+						RenderLinkObject(0.0, 0.0, 15.0, c, w, w->Type, w->Level, w->Option1, true, bTranslate, 0, true);
+					}
+					else
+					{
+						RenderLinkObject(0.0, 0.0, 15.0, c, w, w->Type, w->Level, w->Option1, false, bTranslate, 0, true);
+					}
 				}
 
 #ifdef SHUTDOWN_CORE_WING4

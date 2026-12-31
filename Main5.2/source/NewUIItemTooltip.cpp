@@ -66,6 +66,8 @@ int g_iChaosCastleLevel[12][2] = {
 
 CNewUIItemTooltip::CNewUIItemTooltip()
 {
+	current_item = nullptr;
+	position_name = -1;
 	m_ItemLevel = -1;
 
 #if MAIN_UPDATE > 303
@@ -206,7 +208,7 @@ void CNewUIItemTooltip::OpenItemLevelTooltip(const char* filename)
 
 namespace {
 // Independent ranked options are displayed below all preserved native rows.
-void NeonAppendRankBlock(const IndependentTierViewProtocol::Message& data,int& count) {
+void NeonAppendRankBlock(const IndependentTierViewProtocol::Message& data,int& count,int itemLevel) {
  if(data.status!=IndependentTierViewProtocol::Status::Found && data.metadata.options.empty())return;
  const unsigned kind[]={0,92,203,207,97,206,204,91,202,89,88,205,86};
  std::vector<ExcRankTooltip::Line> compact,detailed;
@@ -232,24 +234,26 @@ void NeonAppendRankBlock(const IndependentTierViewProtocol::Message& data,int& c
  if(data.ranked.attributes[0].id){
   const char* names[]={"",gTextClien.Select("Forca","Strength","Fuerza"),gTextClien.Select("Agilidade","Agility","Agilidad"),gTextClien.Select("Vitalidade","Vitality","Vitalidad"),gTextClien.Select("Energia","Energy","Energia")};
   detailed.emplace_back("------------------------------",TEXT_COLOR_GRAY);
-  detailed.emplace_back(gTextClien.Select("Bonus Exclusivo Excelente:","Exclusive Excellent Bonus:","Bonus Exclusivo Excelente:"),TEXT_COLOR_GREEN,true);
-  for(auto attribute:data.ranked.attributes)if(attribute.id>=1&&attribute.id<=4){char line[256]={};_snprintf_s(line,sizeof(line),_TRUNCATE,"%s +%u",names[attribute.id],attribute.value);detailed.emplace_back(line,TEXT_COLOR_BLUE);compact.emplace_back(line,TEXT_COLOR_BLUE);}
+  detailed.emplace_back(gTextClien.Select("Bonus Exclusivo Excelente:","Exclusive Excellent Bonus:","Bonus Exclusivo Excelente:"),itemLevel>=13?TEXT_COLOR_GREEN:TEXT_COLOR_GRAY,true);
+  for(auto attribute:data.ranked.attributes)if(attribute.id>=1&&attribute.id<=4){char line[256]={};_snprintf_s(line,sizeof(line),_TRUNCATE,"%s +%u",names[attribute.id],attribute.value);detailed.emplace_back(line,itemLevel>=13?TEXT_COLOR_BLUE:TEXT_COLOR_GRAY);compact.emplace_back(line,itemLevel>=13?TEXT_COLOR_BLUE:TEXT_COLOR_GRAY);}
  }
  if(!ExcRankTooltip::Append(TextList,TextListColor,TextBold,count,detailed))ExcRankTooltip::Append(TextList,TextListColor,TextBold,count,compact);
 }
 void NeonAppendGearScore(const IndependentTierViewProtocol::Message& data,int& count,int nameRow) {
  if(!data.scoreValid||nameRow<0||nameRow>=count)return;
- const int add=data.gradeEnabled?4:2;if(count+add>90)return;
+ const int add=3;if(count+add>90)return;
  const int at=(std::min)(count,nameRow+2);
+ if(g_csItemOption.m_ByLineIni > 0 && g_csItemOption.m_ByLineIni >= at)g_csItemOption.m_ByLineIni += add;
+ if(g_csItemOption.m_ByLineEnd > 0 && g_csItemOption.m_ByLineEnd >= at)g_csItemOption.m_ByLineEnd += add;
  memmove(TextList+at+add,TextList+at,(count-at)*sizeof(TextList[0]));memmove(TextListColor+at+add,TextListColor+at,(count-at)*sizeof(TextListColor[0]));memmove(TextBold+at+add,TextBold+at,(count-at)*sizeof(TextBold[0]));
  sprintf_s(TextList[at],sizeof(TextList[at]),gTextClien.Select("Pontuacao Base: %u","Base Score: %u","Puntuacion Base: %u"),data.baseScore);TextListColor[at]=TEXT_COLOR_YELLOW;TextBold[at]=false;
- if(data.gradeEnabled){sprintf_s(TextList[at+1],sizeof(TextList[at+1]),gTextClien.Select("Pontuacao de Grau: %u","Grade Score: %u","Puntuacion de Grado: %u"),data.gradeScore);TextListColor[at+1]=ExcellentRankStyle::Epic;TextBold[at+1]=false;sprintf_s(TextList[at+2],sizeof(TextList[at+2]),"Gear Score: %u",data.baseScore+data.gradeScore);TextListColor[at+2]=TEXT_COLOR_BLUE;TextBold[at+2]=false;}
+ sprintf_s(TextList[at+1],sizeof(TextList[at+1]),"Combat Power: %u",data.baseScore+(data.gradeEnabled?data.gradeScore:0));TextListColor[at+1]=TEXT_COLOR_BLUE;TextBold[at+1]=false;
  sprintf_s(TextList[at+add-1],sizeof(TextList[at+add-1]),"------------------------------");TextListColor[at+add-1]=TEXT_COLOR_GRAY;TextBold[at+add-1]=false;
  count+=add;
 }
 }
 
-void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell, int InvenType, bool bItemTextListBoxUse, bool bRender3d)
+void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell, int InvenType, bool bItemTextListBoxUse, bool bRender3d, bool fromInventory)
 {
 	this->current_item = NULL;
 
@@ -258,10 +262,15 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 
  IndependentTierViewProtocol::Message independentTier;
  const bool hasIndependentTier=IndependentTierView::Get().Inspect(pItem,independentTier);
- const bool rich=true; // Reference presentation applies to every item; data remains item-specific.
-
- this->m_RichTooltip=rich;
- bRender3d=bRender3d || rich;
+ const int setType = pItem->ExtOption & 3;
+ const bool isAncient = setType == EXT_A_SET_OPTION || setType == EXT_B_SET_OPTION;
+ const bool classicAncient = gmProtect->LookAndFeel == 2 && isAncient;
+    // The S18 renderer and the explicit ground-item preview are separate paths.
+    const bool useInventoryStyle = fromInventory && !gmProtect->shutdown_tooltipold;
+    const BYTE mode = gmProtect->InventoryTooltipMode;
+    m_Look2Card = useInventoryStyle && gmProtect->LookAndFeel == 2 && mode == 2 && !classicAncient;
+    m_RichTooltip = !classicAncient && (!useInventoryStyle || mode == 1 || m_Look2Card);
+    bRender3d = m_RichTooltip;
 
 	// Tooltip/informacoes acompanham exatamente a mesma escala de JANELAS.
 	NeonScaleTooltipPoint(sx, sy);
@@ -294,8 +303,6 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 	int SkipLine = 0;
 
 	_ITEM_TOOLTIP_DATA* tooltipdata = FindTooltip(ItemType);
-
-	this->current_item = pItem;
 
 	if (tooltipdata)
 	{
@@ -348,6 +355,7 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 		memset(TextListColor, 0, sizeof(TextListColor));
 
 		int color = TEXT_COLOR_GREEN_BLUE;
+        bool nativeInfoShown[108] = {};
 
 		if (IsAbsoluteWeapon(ItemType))
 		{
@@ -541,16 +549,32 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 				}
 			}
 
+			char setName[64] = {};
+			if (isAncient)
+				g_csItemOption.GetSetItemName(setName, ItemType, pItem->ExtOption);
+
 			char TextName[MAX_PATH];
-
-			memset(TextName, 0, sizeof(TextName));
-
-			if (!g_csItemOption.GetSetItemName(TextName, ItemType, pItem->ExtOption) || IsAbsoluteWeapon(ItemType))
-				strcat(TextName, tooltipdata->Name);
-			else
-				strcat(TextName, tooltipdata->Name);
-
-			if ((pItem->Option1 & 0x3F) <= 0 || IsAbsoluteWeapon(ItemType) || IsEnableOptionWing(ItemType))
+			sprintf_s(TextName, "%s%s", setName, tooltipdata->Name);
+			if (classicAncient)
+			{
+				if (tooltiplevel)
+					sprintf_s(TextList[LineNum], "%s%s", setName, tooltiplevel->Name);
+				else if (ItemLevel && tooltipdata->RenderLevel)
+					sprintf_s(TextList[LineNum], "%s +%d", TextName, ItemLevel);
+				else
+					sprintf_s(TextList[LineNum], "%s", TextName);
+				color = TEXT_COLOR_GREEN_BLUE;
+			}
+			else if (isAncient)
+			{
+				const char* baseName = tooltiplevel ? tooltiplevel->Name : TextName;
+				if (ItemLevel && tooltipdata->RenderLevel && !tooltiplevel)
+					sprintf_s(TextList[LineNum], "%s %s +%d", "Ancient", baseName, ItemLevel);
+				else
+					sprintf_s(TextList[LineNum], "%s %s", "Ancient", baseName);
+				color = TEXT_COLOR_GREEN_BLUE;
+			}
+			else if ((pItem->Option1 & 0x3F) <= 0 || IsAbsoluteWeapon(ItemType) || IsEnableOptionWing(ItemType))
 			{
 				if (tooltipdata->ItemLevel != -1 && tooltiplevel)
 				{
@@ -737,6 +761,7 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 							memcpy(Information, text_info->Description, sizeof(Information));
 						}
 						LineNum = this->SplitText(Information, 1, LineNum, iColor, iBool, percent_data);
+                        if(Information[0] && Num>=0 && Num<108)nativeInfoShown[Num]=true;
 					}
 				}
 				else
@@ -774,11 +799,34 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 						}
 
 						LineNum = this->SplitText(Information, 1, LineNum, iColor, iBool, isPercent);
+                        if(Information[0] && Num>=0 && Num<108)nativeInfoShown[Num]=true;
 					}
 				}
 			}
 
-			if (IsRequireClassRenderItem(ItemType) == 1)
+			const bool jewelry=pItemAttr->Kind2==ItemKind2::RING || pItemAttr->Kind2==ItemKind2::PHYSICAL_PENDANT || pItemAttr->Kind2==ItemKind2::WIZARD_PENDANT;
+            const bool equipment=IsRequireClassRenderItem(ItemType) || jewelry;
+            if(equipment){
+                // Fill only template omissions, using native live-item calculations.
+                const auto missing=[&](int status,bool applicable,const char* format){
+                    if(!applicable || nativeInfoShown[status] || LineNum>=85)return;
+                    char info[256]={};int infoColor=TEXT_COLOR_WHITE;
+                    SetTooltipValueText(const_cast<char*>(format),info,LineNum,&infoColor,status,pItem,pItemAttr,ItemLevel);
+                    if(info[0]){LineNum=SplitText(info,1,LineNum,infoColor,false,true);nativeInfoShown[status]=true;}
+                };
+                missing(0,pItem->DamageMax>0,gTextClien.Select("Dano: %d~%d","Damage: %d~%d","Damage: %d~%d"));
+                missing(2,pItem->Defense>0,gTextClien.Select("Defesa: %d","Defense: %d","Defense: %d"));
+                missing(3,pItem->MagicDefense>0,gTextClien.Select("Defesa magica: %d","Magic defense: %d","Magic defense: %d"));
+                missing(11,pItem->MagicPower>0,gTextClien.Select("Poder magico: %d%%","Magic power: %d%%","Magic power: %d%%"));
+                missing(4,!nativeInfoShown[1] && calcMaxDurability(pItem,pItemAttr,ItemLevel)>0,gTextClien.Select("Durabilidade: [%d/%d]","Durability: [%d/%d]","Durability: [%d/%d]"));
+                missing(5,pItem->RequireLevel>0,gTextClien.Select("Nivel necessario: %d","Required level: %d","Required level: %d"));
+                missing(6,pItem->RequireStrength>0,gTextClien.Select("Forca necessaria: %d","Required strength: %d","Required strength: %d"));
+                missing(7,pItem->RequireDexterity>0,gTextClien.Select("Agilidade necessaria: %d","Required agility: %d","Required agility: %d"));
+                missing(8,pItem->RequireVitality>0,gTextClien.Select("Vitalidade necessaria: %d","Required vitality: %d","Required vitality: %d"));
+                missing(9,pItem->RequireEnergy>0,gTextClien.Select("Energia necessaria: %d","Required energy: %d","Required energy: %d"));
+                missing(10,pItem->RequireCharisma>0,gTextClien.Select("Comando necessario: %d","Required command: %d","Required command: %d"));
+            }
+            if (equipment)
 				ItemEquipClass(pItemAttr, &LineNum, &SkipLine);
 
 			LineNum = GInfo.nInformationOP(LineNum, pItem); //custom tool tip
@@ -892,7 +940,7 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
                 }
                 // A native option can add a second explanatory row.
                 if(LineNum+3>90)break;
-                if(isExcellent && !excellentSeparator) {
+                if (isExcellent && hasIndependentTier && !excellentSeparator) {
                     sprintf_s(TextList[LineNum],sizeof(TextList[LineNum]),"------------------------------");
                     TextListColor[LineNum]=TEXT_COLOR_GRAY;TextBold[LineNum++]=false;
                     excellentSeparator=true;
@@ -901,8 +949,7 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
                 int iMana;
 				gSkillManager.GetSkillInformation(pItem->Special[i], 1, NULL, &iMana, NULL);
 				GetSpecialOptionText(pItem->Type, TextList[LineNum], pItem->Special[i], pItem->SpecialValue[i], iMana);
-                const int nativeBit=IndependentTierView::ExcellentBit(pItem->Special[i]);
-                if(nativeBit>=0 && (pItem->Option1&(1u<<nativeBit)))optionColor=TEXT_COLOR_GRAY;
+                if (isExcellent && hasIndependentTier) optionColor = TEXT_COLOR_GRAY;
 
 
 
@@ -964,6 +1011,8 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 				}
 			}
 
+			// Only expose a validated item while its tooltip is being drawn.
+			this->current_item = pItem;
 			if (!bItemTextListBoxUse)
 			{
 
@@ -978,7 +1027,7 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 				LineNum = g_SocketItemMgr.AttachToolTipForSocketItem(pItem, LineNum);
 
 
-            if(hasIndependentTier){NeonAppendGearScore(independentTier,LineNum,this->position_name);NeonAppendRankBlock(independentTier,LineNum);}
+            if(hasIndependentTier){NeonAppendGearScore(independentTier,LineNum,this->position_name);NeonAppendRankBlock(independentTier,LineNum,ItemLevel);}
 
                 // The renderer measures and fits the complete frame, including 3D.
 				RenderTipTextList(sx, sy, LineNum, 0, RT3_SORT_CENTER, STRP_NONE, TRUE, bRender3d);
@@ -986,7 +1035,7 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 			}
 			else
 			{
-                if(hasIndependentTier){NeonAppendGearScore(independentTier,LineNum,this->position_name);NeonAppendRankBlock(independentTier,LineNum);}
+                if(hasIndependentTier){NeonAppendGearScore(independentTier,LineNum,this->position_name);NeonAppendRankBlock(independentTier,LineNum,ItemLevel);}
 				RenderTipTextList(sx, sy, LineNum, 0, RT3_SORT_CENTER, STRP_BOTTOMCENTER, TRUE, bRender3d);
 				this->current_item = NULL;
 			}
@@ -1008,6 +1057,7 @@ void CNewUIItemTooltip::RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell
 				}
 			}
 
+			this->current_item = pItem;
 			giPetManager::RenderPetItemInfo(sx, sy, pItem, InvenType);
 			this->current_item = NULL;
 		}
@@ -1688,7 +1738,10 @@ void CNewUIItemTooltip::ItemEquipClass(Script_Item* pItemAttr, int* NextLine, in
 		// classes through Rage Fighter.  Item data still has 15 slots because
 		// it is shared with newer seasons; rendering those slots creates empty
 		// "Can be equipped by" lines in the tooltip.
-		const int kSupportedClassCount = Rage_Fighter + 1;
+		// Presentation only: Season 2 families by default. Set
+        // [ItemTooltip] ClassCount=7 to include Summoner and Rage Fighter.
+        const int configuredClassCount=GetPrivateProfileIntA("ItemTooltip","ClassCount",5,".\\config.ini");
+        const int kSupportedClassCount=(std::max)(1,(std::min)(Rage_Fighter+1,configuredClassCount));
 		int iCount = 0;
 
 		for (int i = 0; i < kSupportedClassCount; ++i)
@@ -1697,8 +1750,11 @@ void CNewUIItemTooltip::ItemEquipClass(Script_Item* pItemAttr, int* NextLine, in
 				++iCount;
 		}
 
-		if (iCount == kSupportedClassCount)
-			return;
+		if (iCount == kSupportedClassCount) {
+            sprintf_s(TextList[*NextLine],sizeof(TextList[0]),"%s",gTextClien.Select("Pode ser equipado por todas as classes habilitadas","Can be equipped by all enabled classes","Puede ser equipado por todas las clases habilitadas"));
+            TextListColor[*NextLine]=TEXT_COLOR_WHITE;TextBold[(*NextLine)++]=false;
+            return;
+        }
 
 		for (int i = 0; i < kSupportedClassCount; ++i)
 		{

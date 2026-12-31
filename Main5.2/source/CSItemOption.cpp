@@ -1273,7 +1273,10 @@ void CSItemOption::RenderSetOptionList(const int StartX, const int StartY)
 		sprintf(TextList[TextNum], "\n"); TextListColor[TextNum] = 0; TextBold[TextNum] = false; TextNum++; SkipNum++;
 		sprintf(TextList[TextNum], "\n"); TextListColor[TextNum] = 0; TextBold[TextNum] = false; TextNum++; SkipNum++;
 
-		RenderTipTextList(PosX, PosY, TextNum, 120, RT3_SORT_CENTER);
+		if (gmProtect->LookAndFeel == 2)
+			RenderTipTextList(PosX, PosY, TextNum, 0, RT3_SORT_CENTER, STRP_ANCIENT_SET);
+		else
+			RenderTipTextList(PosX, PosY, TextNum, 120, RT3_SORT_CENTER);
 	}
 }
 
@@ -1621,7 +1624,8 @@ int CSItemOption::RenderSetOptionListInItem(ITEM* pItem, int TextNum, bool bIsEq
 {
 	int TNum = TextNum;
 
-	int setItemType = (pItem->ExtOption % 0x04) - 1;
+	const int setItemType = (pItem->ExtOption % 0x04) - 1;
+	const bool useModernSetLayout = gmProtect->shutdown_tooltipold && gmProtect->LookAndFeel != 2;
 
 	m_ByLineIni = 0;
 	m_ByLineEnd = 0;
@@ -1671,7 +1675,7 @@ int CSItemOption::RenderSetOptionListInItem(ITEM* pItem, int TextNum, bool bIsEq
 				byLimitOptionNum = 13;
 			}
 
-			if (gmProtect->shutdown_tooltipold)
+			if (useModernSetLayout)
 			{
 				TNum = GetSetItmeCount(pItem, TNum);
 				m_ByLineIni = TNum;
@@ -1735,7 +1739,7 @@ int CSItemOption::RenderSetOptionListInItem(ITEM* pItem, int TextNum, bool bIsEq
 
 				if (option1 != 0xFF)
 				{
-					if (gmProtect->shutdown_tooltipold)
+					if (useModernSetLayout)
 					{
 						if (ItemOptionCount == 1)
 						{
@@ -1774,7 +1778,7 @@ int CSItemOption::RenderSetOptionListInItem(ITEM* pItem, int TextNum, bool bIsEq
 					TextBold[TNum++] = false;
 				}
 			}
-			if (gmProtect->shutdown_tooltipold)
+			if (useModernSetLayout)
 			{
 				m_ByLineEnd = TNum;
 			}

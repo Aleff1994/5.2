@@ -2,6 +2,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "BossBeamVisual.h"
 extern float RealRenderFPS;
 #include "ZzzOpenglUtil.h"
 #include "ZzzBMD.h"
@@ -19,28 +20,33 @@ extern float RealRenderFPS;
 
 OBJECT Sprites[MAX_SPRITES];
 
+namespace
+{
+	// Each search policy remembers the prefix it has already ruled out.
+	int nextSpriteSlot[2] = {};
+}
+
+void ClearSprites()
+{
+	for (auto& sprite : Sprites)
+		sprite.Live = false;
+	nextSpriteSlot[0] = nextSpriteSlot[1] = 0;
+}
+
 int CreateSprite(int Type, vec3_t Position, float Scale, vec3_t Light, OBJECT* Owner, float Rotation, int SubType)
 {
-	// [ANTI-LAG INTEL HD 4600 / 30 BOTS]
-	// Se o sprite pertence a um bot ou outro jogador (Owner != &Hero->Object)
-	// e a taxa de quadros estiver abaixo de 58 FPS, descarta sprites decorativos
-	// de asas e brilhos para evitar saturacao de preenchimento (overdraw) na GPU integrada.
-	// O seu personagem (Hero) continua com 100% dos efeitos no ULTRA!
-	if (Owner != NULL && Hero != NULL && Owner != &Hero->Object)
-	{
-		if (RealRenderFPS > 0.0f && RealRenderFPS < 58.0f)
-		{
-			if (Type != BITMAP_FORMATION_MARK)
-			{
-				return false;
-			}
-		}
-	}
+    // The old FPS cliff rejected every non-local owner, including bosses and
+    // their skill objects. Restrict that decoration rule to actual remote players.
+    const bool remotePlayer=Owner && Hero && Owner!=&Hero->Object &&
+        Owner->Kind==KIND_PLAYER && Owner->Type==MODEL_PLAYER;
+    if(BossBeamVisual::SuppressRemoteDecoration(remotePlayer,Type==BITMAP_FORMATION_MARK,RealRenderFPS))return false;
 
-	for (int i = 0; i < MAX_SPRITES; i++)
+	const bool restrictSlots = RealRenderFPS > 0.0f && RealRenderFPS < 50.0f;
+	int& firstCandidate = nextSpriteSlot[restrictSlots ? 1 : 0];
+	for (int i = firstCandidate; i < MAX_SPRITES; i++)
 	{
 		OBJECT* o = &Sprites[i];
-		if (RealRenderFPS > 0.0f && RealRenderFPS < 50.0f &&
+		if (restrictSlots &&
 			o->Type != BITMAP_FORMATION_MARK && (i & 1) != 0)
 		{
 			continue;
@@ -57,9 +63,11 @@ int CreateSprite(int Type, vec3_t Position, float Scale, vec3_t Light, OBJECT* O
 			VectorCopy(Position, o->Position);
 			VectorCopy(Position, o->StartPosition);
 			VectorCopy(Light, o->Light);
+			firstCandidate = i + 1;
 			return i;
 		}
 	}
+	firstCandidate = MAX_SPRITES;
 	return false;
 }
 
@@ -139,6 +147,7 @@ void RenderSprites(BYTE byRenderOneMore)
 	{
 		return;
 	}
+	nextSpriteSlot[0] = nextSpriteSlot[1] = 0;
 	// Batch consecutive compatible glow sprites, preserving their order.
 	// Texture/blend changes flush through the existing OpenGL state helpers.
 	BeginSpriteArrayBatch();

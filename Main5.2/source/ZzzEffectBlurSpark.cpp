@@ -2,6 +2,8 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "MotionVisual.h"
+#include "ClientFrameRate.h"
 #include "ZzzOpenglUtil.h"
 #include "ZzzBMD.h"
 #include "ZzzInfomation.h"
@@ -57,17 +59,17 @@ namespace
 {
 	int GetAdaptiveBlurTailLimit(bool objectBlur)
 	{
-		if (SceneFlag != MAIN_SCENE || FPS >= 56.0f)
+		if (SceneFlag != MAIN_SCENE || ClientFrameRate::DetailRate(FPS) >= 56.0f)
 		{
 			return objectBlur ? MAX_OBJECTBLUR_TAILS : MAX_BLUR_TAILS;
 		}
 
-		if (FPS < 40.0f)
+		if (ClientFrameRate::DetailRate(FPS) < 40.0f)
 		{
 			return objectBlur ? 24 : 8;
 		}
 
-		if (FPS < 52.0f)
+		if (ClientFrameRate::DetailRate(FPS) < 52.0f)
 		{
 			return objectBlur ? 48 : 12;
 		}
@@ -80,11 +82,11 @@ void AddBlur(BLUR* b, vec3_t p1, vec3_t p2, vec3_t Light, int Type)
 {
 	b->Type = Type;
 	VectorCopy(Light, b->Light);
-	for (int i = b->Number - 1; i >= 0; i--)
-	{
-		VectorCopy(b->p1[i], b->p1[i + 1]);
-		VectorCopy(b->p2[i], b->p2[i + 1]);
-	}
+	if (b->Number > 0)
+    {
+        memmove(b->p1 + 1, b->p1, b->Number * sizeof(b->p1[0]));
+        memmove(b->p2 + 1, b->p2, b->Number * sizeof(b->p2[0]));
+    }
 	VectorCopy(p1, b->p1[0]);
 	VectorCopy(p2, b->p2[0]);
 	b->Number++;
@@ -97,7 +99,7 @@ void AddBlur(BLUR* b, vec3_t p1, vec3_t p2, vec3_t Light, int Type)
 void CreateBlur(CHARACTER* Owner, vec3_t p1, vec3_t p2, vec3_t Light, int Type, bool Short, int SubType)
 {
 	// [ANTI-LAG] Reduz cauda de blur para bots quando sob carga
-	if (Owner != NULL && Hero != NULL && Owner != Hero && FPS > 0.0f && FPS < 55.0f)
+	if (Owner != NULL && Hero != NULL && Owner != Hero && FPS > 0.0f && ClientFrameRate::DetailRate(FPS) < 55.0f)
 	{
 		Short = true;
 	}
@@ -141,14 +143,13 @@ void MoveBlurs()
 		if (b->Live)
 		{
 			b->LifeTime--;
-			if (checkNormalizer)
-				b->Number--;
+			if (checkNormalizer && b->Number > 0) --b->Number;
 
-			for (int i = b->Number - 1; i >= 0; i--)
-			{
-				VectorCopy(b->p1[i], b->p1[i + 1]);
-				VectorCopy(b->p2[i], b->p2[i + 1]);
-			}
+			if (b->Number > 0)
+    {
+        memmove(b->p1 + 1, b->p1, b->Number * sizeof(b->p1[0]));
+        memmove(b->p2 + 1, b->p2, b->Number * sizeof(b->p2[0]));
+    }
 			if (b->LifeTime <= 0)
 			{
 				b->Number--;
@@ -161,6 +162,32 @@ void MoveBlurs()
 	}
 	MoveObjectBlurs();
 }
+
+namespace
+{
+    // Submit each continuous ribbon once, keeping its tip and last sample fixed.
+    template<class Ribbon>
+    void DrawSmoothTrail(const Ribbon* b, int count, bool fade)
+    {
+        const float invCount = 1.f / b->Number;
+        glBegin(GL_TRIANGLE_STRIP);
+        for (int j = 0; j < count; ++j)
+        {
+            vec3_t a, c;
+            MotionVisual::Sample(b->p1, j, count, a);
+            MotionVisual::Sample(b->p2, j, count, c);
+            const float u = j * invCount;
+            const float light = fade ? 1.f - u : 1.f;
+            glColor3f(b->Light[0]*light, b->Light[1]*light, b->Light[2]*light);
+            glTexCoord2f(u, 1.f);
+            glVertex3fv(a);
+            glTexCoord2f(u, 0.f);
+            glVertex3fv(c);
+        }
+        glEnd();
+    }
+}
+
 
 void RenderBlurs()
 {
@@ -205,35 +232,7 @@ void RenderBlurs()
 			if (renderTailCount >= 2)
 			{
 				BindTexture(nTexture);
-				for (int j = 0; j < renderTailCount - 1; j++)
-				{
-					glBegin(GL_TRIANGLE_FAN);
-					float Light;
-					float TexU;
-					if (b->Owner->Level == 0)
-						Light = (b->Number - j) / (float)b->Number;
-					else
-						Light = 1.f;
-					glColor3f(b->Light[0] * Light, b->Light[1] * Light, b->Light[2] * Light);
-					TexU = (j) / (float)b->Number;
-					glTexCoord2f(TexU, 1.f);
-					glVertex3fv(b->p1[j]);
-					glTexCoord2f(TexU, 0.f);
-					glVertex3fv(b->p2[j]);
-
-					if (b->Owner->Level == 0)
-						Light = (b->Number - (j + 1)) / (float)b->Number;
-					else
-						Light = 1.f;
-
-					glColor3f(b->Light[0] * Light, b->Light[1] * Light, b->Light[2] * Light);
-					TexU = (j + 1) / (float)b->Number;
-					glTexCoord2f(TexU, 0.f);
-					glVertex3fv(b->p2[j + 1]);
-					glTexCoord2f(TexU, 1.f);
-					glVertex3fv(b->p1[j + 1]);
-					glEnd();
-				}
+                DrawSmoothTrail(b, renderTailCount, b->Owner->Level == 0);
 			}
 		}
 	}
@@ -253,11 +252,11 @@ void AddObjectBlur(OBJECT_BLUR* b, vec3_t p1, vec3_t p2, vec3_t Light, int Type)
 	b->Type = Type;
 	VectorCopy(Light, b->Light);
 
-	for (int i = b->Number - 1; i >= 0; i--)
-	{
-		VectorCopy(b->p1[i], b->p1[i + 1]);
-		VectorCopy(b->p2[i], b->p2[i + 1]);
-	}
+	if (b->Number > 0)
+    {
+        memmove(b->p1 + 1, b->p1, b->Number * sizeof(b->p1[0]));
+        memmove(b->p2 + 1, b->p2, b->Number * sizeof(b->p2[0]));
+    }
 	VectorCopy(p1, b->p1[0]);
 	VectorCopy(p2, b->p2[0]);
 	b->Number++;
@@ -271,7 +270,7 @@ void AddObjectBlur(OBJECT_BLUR* b, vec3_t p1, vec3_t p2, vec3_t Light, int Type)
 void CreateObjectBlur(OBJECT* Owner, vec3_t p1, vec3_t p2, vec3_t Light, int Type, bool Short, int SubType, int iLimitLifeTime)
 {
 	// [ANTI-LAG] Reduz tempo de vida do blur de objetos de bots
-	if (Owner != NULL && Hero != NULL && Owner != &Hero->Object && FPS > 0.0f && FPS < 55.0f)
+	if (Owner != NULL && Hero != NULL && Owner != &Hero->Object && FPS > 0.0f && ClientFrameRate::DetailRate(FPS) < 55.0f)
 	{
 		Short = true;
 		if (iLimitLifeTime > 15) iLimitLifeTime = 15;
@@ -326,8 +325,7 @@ void MoveObjectBlurs()
 		if (b->Live)
 		{
 			b->LifeTime--;
-			if (checkNormalizer)
-				b->Number--;
+			if (checkNormalizer && b->Number > 0) --b->Number;
 
 			if (b->LifeTime <= 0)
 			{
@@ -336,11 +334,11 @@ void MoveObjectBlurs()
 				continue;
 			}
 
-			for (int i = b->Number - 1; i >= 0; i--)
-			{
-				VectorCopy(b->p1[i], b->p1[i + 1]);
-				VectorCopy(b->p2[i], b->p2[i + 1]);
-			}
+			if (b->Number > 0)
+    {
+        memmove(b->p1 + 1, b->p1, b->Number * sizeof(b->p1[0]));
+        memmove(b->p2 + 1, b->p2, b->Number * sizeof(b->p2[0]));
+    }
 		}
 	}
 }
@@ -381,7 +379,12 @@ void RenderObjectBlurs()
 			if (renderTailCount >= 2)
 			{
 				BindTexture(nTexture);
-				for (int j = 0; j < renderTailCount - 1; j++)
+				if (b->SubType != 113 && b->SubType != 114)
+                {
+                    DrawSmoothTrail(b, renderTailCount, true);
+                    continue;
+                }
+                for (int j = 0; j < renderTailCount - 1; j++)
 				{
 					float Data = 300.f;
 					if (b->SubType == 113 || b->SubType == 114)

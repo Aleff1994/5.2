@@ -10,6 +10,8 @@
 #include "wsclientinline.h"
 #include "IndependentTierRequestSender.h"
 #include "TextClien.h"
+#include "ZzzObject.h"
+#include <map>
 #include "../../Utilities/ExcellentPresentation.h"
 #include "../../Utilities/ExcellentRankStyle.h"
 namespace IndependentTierView {
@@ -67,37 +69,150 @@ inline int ContextOwner(unsigned slot) {
 struct View {
  struct Cached {ITEM identity;unsigned slot;int owner;DWORD stamp;Message response;};
  std::vector<Cached> history;
+ std::map<unsigned,Message> groundTiers;
+ int groundHover=-1;
  ITEM* unsupported=nullptr;DWORD unsupportedKey=0,unsupportedTick=0;int unsupportedType=-1;
  int contextOwner=-1;
- Message request,response;ITEM identity{};DWORD sent=0,next=0,received=0;bool active=false,ready=false,waiting=false;
- void Reset(bool keepHistory=false){active=false;ready=false;waiting=false;unsupported=nullptr;if(!keepHistory)history.clear();} // Preserve nonce across connection changes.
- bool Inspect(ITEM* item,Message& out) {
+ Message request,response;ITEM identity{};DWORD sent=0,next=0,received=0,hoverStarted=0;bool active=false,ready=false,waiting=false;
+ Message prefetch;
+ ITEM prefetchIdentity{};
+ DWORD lastQuery=0, prefetchSent=0, lastScan=0;
+ unsigned prefetchSlot=0;
+ bool prefetchPending=false;
+ int prefetchOwner=-1;unsigned visibleContexts=0;
+ static unsigned WarmSlot(unsigned ordinal){
+  if(ordinal<MAX_MY_INVENTORY_INDEX)return ordinal;ordinal-=MAX_MY_INVENTORY_INDEX;
+  const unsigned bases[]={236,WarehouseBase,TradeOwnBase,TradeOtherBase,ShopBase,PersonalOwnBase,PersonalOtherBase};
+  const unsigned sizes[]={7,240,32,32,120,32,32};
+  for(unsigned i=0;i<7;++i){if(ordinal<sizes[i])return bases[i]+ordinal;ordinal-=sizes[i];}return 0;
+ }
+ void SyncContexts(){
+  unsigned mask=0;if(g_pNewUISystem){const unsigned ids[]={SEASON3B::INTERFACE_STORAGE,SEASON3B::INTERFACE_TRADE,SEASON3B::INTERFACE_NPCSHOP,SEASON3B::INTERFACE_MYSHOP_INVENTORY,SEASON3B::INTERFACE_PURCHASESHOP_INVENTORY};for(unsigned n=0;n<5;++n)if(g_pNewUISystem->IsVisible(ids[n]))mask|=1u<<n;}
+  if(mask==visibleContexts)return;visibleContexts=mask;
+  for(auto it=history.begin();it!=history.end();)if(it->slot>=WarehouseBase)it=history.erase(it);else ++it;
+  if(active&&request.slot>=WarehouseBase)Reset(true);
+  if(prefetchPending&&prefetch.slot>=WarehouseBase)prefetchPending=false;
+ }
+ void Reset(bool keepHistory=false){
+  active=false;ready=false;waiting=false;unsupported=nullptr;
+  if(!keepHistory){history.clear();groundTiers.clear();prefetchPending=false;prefetchSlot=0;lastQuery=0;lastScan=0;}
+ }
+ void Invalidate(unsigned slot) {
+  for(auto it=history.begin();it!=history.end();) {
+   if(it->slot==slot && it->owner==-1)it=history.erase(it);else ++it;
+  }
+  if(active && request.slot==slot && contextOwner==-1)Reset(true);
+  if(prefetchPending && prefetch.slot==slot)prefetchPending=false;
+ }
+ bool Query(Message& message,DWORD now,bool foreground=false) {
+  if(!foreground && lastQuery && now-lastQuery<50u)return false;
+  if(++next==0)++next;
+  message.token=next;
+  if(!IndependentTierRequestSender::Send(message))return false;
+  lastQuery=now;
+  return true;
+ }
+ void Remember(const ITEM& item,unsigned slot,int owner,DWORD now,const Message& reply) {
+  for(auto it=history.begin();it!=history.end();)if(it->slot==slot && it->owner==owner)it=history.erase(it);else ++it;
+  if(history.size()>=1024)history.erase(history.begin());
+  history.push_back({item,slot,owner,now,reply});
+ }
+ void WarmInventory() {
+  SyncContexts();
+  const DWORD now=GetTickCount();
+  if(prefetchPending && now-prefetchSent<500u)return;
+  prefetchPending=false;
+  if((active && !ready && now-hoverStarted<1500u) ||
+     (active && waiting && now-sent<750u) || (lastQuery && now-lastQuery<50u))return;
+  if(lastScan && now-lastScan<50u)return;
+  lastScan=now;
+  const unsigned total=MAX_MY_INVENTORY_INDEX+7+240+32+32+120+32+32;
+  for(unsigned checked=0;checked<total;++checked) {
+   const unsigned slot=WarmSlot(prefetchSlot++ % total);
+   if(active && request.slot==slot)continue;
+   ITEM* item=At(slot);
+   if(!item || item->Type<0 || !(item->Option1&63))continue;
+   bool cached=false;
+   for(const auto& entry:history)if(entry.slot==slot && entry.owner==ContextOwner(slot) && Same(entry.identity,*item)){cached=true;break;}
+   if(cached)continue;
+   prefetch=Message();
+   prefetch.slot=static_cast<std::uint16_t>(slot);
+   prefetch.itemId=item->Type;
+   prefetchIdentity=*item;prefetchOwner=ContextOwner(slot);
+   prefetchPending=Query(prefetch,now);
+   prefetchSent=now;
+   return;
+  }
+ } // Preserve nonce across connection changes.
+ void ReceivePush(const BYTE* bytes,int size,bool ground) {
+  if(size<14 || size>100)return;
+  std::vector<BYTE> packet(bytes,bytes+size);
+  packet[3]=0x63;
+  Message reply;
+  if(!Decode(packet.data(),packet.size(),reply) || !reply.reply || reply.status==Status::Pending ||
+     (reply.status!=Status::Found && !reply.scoreValid && reply.metadata.options.empty()))return;
+  if(ground) {
+   const unsigned key=reply.token-1;
+   if(key<MAX_ITEMS && Items[key].Object.Live && Items[key].Item.Type==reply.itemId)
+    groundTiers[key]=reply;
+  } else {
+   const bool warehouseSlot = reply.slot >= WarehouseBase && reply.slot < WarehouseBase + 240;
+   if(reply.slot>=MAX_MY_INVENTORY_INDEX && !(reply.slot>=236 && reply.slot<243) && !warehouseSlot)return;
+   if(warehouseSlot)SyncContexts();
+   ITEM* item=At(reply.slot);
+   if(!item || item->Type!=reply.itemId)return;
+   const DWORD now=GetTickCount();
+   Remember(*item,reply.slot,-1,now,reply);
+   if(active && request.slot==reply.slot && contextOwner==-1 && Same(identity,*item)){
+    response=reply;received=now;ready=true;
+   }
+  }
+ }
+ bool Inspect(ITEM* item,Message& out,bool* awaiting=nullptr) {
+  SyncContexts();
+  if(awaiting)*awaiting=false;
+  if(groundHover>=0 && groundHover<MAX_ITEMS && item==&Items[groundHover].Item) {
+   const auto found=groundTiers.find(static_cast<unsigned>(groundHover));
+   if(found==groundTiers.end() || found->second.itemId!=item->Type)return false;
+   out=found->second;
+   return true;
+  }
   if(!item){Reset(true);return false;}
   if(unsupported==item && unsupportedKey==item->Key && unsupportedType==item->Type && GetTickCount()-unsupportedTick<250)return false;
-  const int slot=(active && At(request.slot)==item)?static_cast<int>(request.slot):Slot(item);if(slot<0 || item->Type<0){Reset();unsupported=item;unsupportedKey=item->Key;unsupportedType=item->Type;unsupportedTick=GetTickCount();return false;}
+  const int slot=(active && At(request.slot)==item)?static_cast<int>(request.slot):Slot(item);if(slot<0 || item->Type<0){Reset(true);unsupported=item;unsupportedKey=item->Key;unsupportedType=item->Type;unsupportedTick=GetTickCount();return false;}
   if(!active || request.slot!=slot || contextOwner!=ContextOwner(slot) || !Same(identity,*item)) {
-   Reset(true);active=true;contextOwner=ContextOwner(slot);identity=*item;request=Message();request.slot=static_cast<std::uint16_t>(slot);request.itemId=item->Type;sent=0;
-   for(const auto& cached:history)if(cached.slot==request.slot && cached.owner==contextOwner && Same(cached.identity,*item) && GetTickCount()-cached.stamp<=15000u){response=cached.response;received=cached.stamp;ready=true;break;}
+   Reset(true);active=true;contextOwner=ContextOwner(slot);identity=*item;request=Message();request.slot=static_cast<std::uint16_t>(slot);request.itemId=item->Type;sent=0;hoverStarted=GetTickCount();
+   for(const auto& cached:history)if(cached.slot==request.slot && cached.owner==contextOwner && Same(cached.identity,*item)){response=cached.response;received=cached.stamp;ready=true;break;}
   }
   // Keep the last valid response visible during a background refresh.
 
   const DWORD now=GetTickCount();
-  if(!sent || now-sent>=(waiting?(ready?5000u:750u):ready?2000u:750u)) {
-   if(++next==0)++next;request.token=next;sent=now;waiting=true;
-   if(!IndependentTierRequestSender::Send(request))waiting=false;
+  if((!sent || now-sent>=(waiting?(ready?5000u:500u):ready?2000u:110u)) && Query(request,now,true)) {
+   sent=now;waiting=true;
   }
-  if(ready && now-received<=15000u){out=response;return response.status==Status::Found || (response.status==Status::Legacy && (response.scoreValid || !response.metadata.options.empty()));}
+  if(ready){out=response;return response.status==Status::Found || (response.status==Status::Legacy && (response.scoreValid || !response.metadata.options.empty()));}
+  if(awaiting && !ready && (item->Option1&63))*awaiting=true;
   return false;
  }
  void Receive(const BYTE* bytes,int size) {
-  Message reply;if(size<0 || !Decode(bytes,static_cast<std::size_t>(size),reply) || !active || !Matches(request,reply))return;
+  Message reply;if(size<0 || !Decode(bytes,static_cast<std::size_t>(size),reply))return;
+  if(prefetchPending && Matches(prefetch,reply)) {
+   prefetchPending=false;
+   ITEM* item=At(prefetch.slot);
+   if(!item || prefetchOwner!=ContextOwner(prefetch.slot) || !Same(prefetchIdentity,*item) || reply.status==Status::Pending)return;
+   const DWORD now=GetTickCount();
+   Remember(*item,prefetch.slot,prefetchOwner,now,reply);
+   if(active && request.slot==prefetch.slot && contextOwner==prefetchOwner && Same(identity,*item)){
+    response=reply;received=now;ready=true;
+   }
+   return;
+  }
+  if(!active || !Matches(request,reply))return;
   ITEM* current=At(request.slot);
   if(!current || contextOwner!=ContextOwner(request.slot) || !Same(identity,*current) ){Reset();return;}
   waiting=false; if(GetTickCount()-sent>5000 || reply.status==Status::Pending)return;
   response=reply;received=GetTickCount();ready=true;
-  for(auto it=history.begin();it!=history.end();)if(it->slot==request.slot && it->owner==contextOwner)it=history.erase(it);else ++it;
-  if(history.size()>=64)history.erase(history.begin());
-  history.push_back({identity,request.slot,contextOwner,received,response});
+  Remember(identity,request.slot,contextOwner,received,response);
  }
 };
 inline View& Get(){static View v;return v;}

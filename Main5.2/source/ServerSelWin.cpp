@@ -251,6 +251,7 @@ void CServerSelWin::UpdateDisplay()
 	ShowServerGBtns();
 	ShowDecoSprite();
 
+	m_winDescription.Show(false);
 	memset(m_szDescription, 0, sizeof(char) * SSW_DESC_LINE_MAX * SSW_DESC_ROW_MAX);
 	
 	if( m_iSelectServerBtnIndex != -1)
@@ -384,7 +385,16 @@ void CServerSelWin::ShowServerBtns()
 		m_aServerGauge[i].Show(false);
 	}
 
-	m_winDescription.Show(CWin::m_bShow);	
+	bool hasDescription = false;
+	for (int line = 0; line < SSW_DESC_LINE_MAX; ++line)
+	{
+		if (m_szDescription[line][strspn(m_szDescription[line], " \t\r\n")] != '\0')
+		{
+			hasDescription = true;
+			break;
+		}
+	}
+	m_winDescription.Show(CWin::m_bShow && hasDescription);	
 }
 
 bool CServerSelWin::CursorInWin(int nArea)

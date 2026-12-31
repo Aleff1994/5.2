@@ -16,7 +16,7 @@ CGMCameraWorld::CGMCameraWorld()
 	cursor.X = 0;
 	cursor.Y = 0;
 	zoomPercent[0] = 40.0;
-	zoomPercent[1] = 180.0;
+	zoomPercent[1] = 210.0;
 	zoomPrecision = 2.0;
 
 	m_RotationSpeedX = 0.0f;
@@ -28,12 +28,12 @@ CGMCameraWorld::CGMCameraWorld()
 
 	m_Default->IsLoad = 0;
 
-	// Preset amplo e mais alto, inspirado na camera do video de referencia.
+	// Camera classica: mesmo enquadramento do reset F11.
 	// F11 continua restaurando os valores classicos abaixo.
-	m_Current->zoom = 42.0f;
-	m_Current->Rot.Y = -62.0f;
-	m_Current->Rot.Z = 393.0;
-	m_Current->camAngle = 62.0f;
+	m_Current->zoom = 35.0f;
+	m_Current->Rot.Y = -48.5f;
+	m_Current->Rot.Z = 150.0;
+	m_Current->camAngle = 45.0f;
 
 	m_Default->zoom = 35.0;
 	m_Default->Rot.Y = -48.5;
@@ -222,6 +222,7 @@ void CGMCameraWorld::ZoomInNearFar()
 		if (zoomfade == 2)
 			desiredZoomFactor = (zoomFactor + zoomPrecision);
 
+		desiredZoomFactor = (std::max)(zoomLimit[0], (std::min)(zoomLimit[1], desiredZoomFactor));
 		zoomfade = 0;
 
 		if (m_IsZoom)
@@ -231,7 +232,7 @@ void CGMCameraWorld::ZoomInNearFar()
 				PreparedZoom();
 				return;
 			}
-			float mu = current_scroll_value++ / 60.f;
+			const float mu = (std::min)(1.0f, current_scroll_value++ / 60.f);
 
 			smoothed_zoom_factor = hermite_interpolation(zoomFactor, desiredZoomFactor, 0.0, 0.0, mu);
 

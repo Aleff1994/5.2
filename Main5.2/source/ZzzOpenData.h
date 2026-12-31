@@ -2,7 +2,7 @@ void OpenTextData();
 
 void DeleteNpcs();
 void OpenNpc(int Type);
-void DeleteMonsters();
+void DeleteMonsters(bool keepKundun = false);
 void OpenMonsterModel(int Type);
 void OpenInterfaceData();
 void OpenBasicData(HDC hDC);

@@ -4,6 +4,7 @@
 //  
 //////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
+#include "WaterWorld.h"
 #include "zzzInfomation.h"
 #include "ZzzOpenglUtil.h"
 #include "zzzBmd.h"
@@ -438,6 +439,7 @@ bool MoveBug(OBJECT* o, bool bForceRender)
 
 			if (o->Owner->CurrentAction == PLAYER_HIT_DARKHORSE)
 			{
+				if (o->CurrentAction != 3) o->LifeTime = 0;
 				SetAction(o, 3);
 				o->Velocity = 0.34f;
 			}
@@ -937,6 +939,9 @@ bool RenderBug(OBJECT* o, bool bForceRender)
 				|| o->movementType == Movement::Horse
 				|| o->movementType == Movement::Uniria
 				|| o->movementType == Movement::Dinorant);
+            // Temporary visual dismount while swimming; the equipped item/stats are untouched.
+            if(isRideMount && to && (to->CurrentAction==PLAYER_WALK_SWIM||to->CurrentAction==PLAYER_RUN_SWIM) && WaterWorld::Depth(to->Position[0],to->Position[1])>=135.f)return TRUE;
+
 
 			if (bForceRender == false && o->Owner->animation_hide_traditional()
 				&& o->Type != MODEL_HELPER && o->movementType != Movement::Muun2Pet
@@ -991,6 +996,50 @@ bool RenderBug(OBJECT* o, bool bForceRender)
 	return TRUE;
 }
 
+extern bool IsLorenciaRainPuddle(float x, float y);
+#include "BlastGround.h"
+
+void BlastGroundContact(const float* position)
+{
+    BlastGround::Hit(position);
+}
+
+// ReceiveMovePosition has already set both coordinates and started JumpTime.
+// The position packet has no skill id. Restrict this correction to short
+// outward displacements in the impact area. Never generate a target here.
+bool DarkHorsePushVisual(const CHARACTER* victim)
+{
+    if (!victim || victim->JumpTime<=0 || victim->JumpTime>16 || static_cast<double>(victim->Dead)>0.0 ||
+        victim->PositionX!=victim->TargetX || victim->PositionY!=victim->TargetY)
+        return false;
+    const OBJECT& obj=victim->Object;
+    if (obj.Type==MODEL_BALL || obj.Type==MODEL_MONSTER01+52 ||
+        (obj.Kind!=KIND_PLAYER && obj.Kind!=KIND_MONSTER))
+        return false;
+
+    const float x=obj.Position[0], y=obj.Position[1];
+    const float dx=(victim->TargetX+.5f)*TERRAIN_SCALE-x;
+    const float dy=(victim->TargetY+.5f)*TERRAIN_SCALE-y;
+    if (fabsf(dx)>3.6f*TERRAIN_SCALE || fabsf(dy)>3.6f*TERRAIN_SCALE)
+        return false;
+    const DWORD now=GetTickCount();
+    for (const auto& e : HorseQuake::pool)
+    {
+        if (!e.live || e.map!=World || now-e.born>690u) continue;
+        const float rx=x-e.center.x, ry=y-e.center.y;
+        if (rx*rx+ry*ry<=36.f*TERRAIN_SCALE*TERRAIN_SCALE && rx*dx+ry*dy>=0.f)
+            return true;
+    }
+    return false;
+}
+
+
+void RenderDarkHorseGround()
+{
+	HorseQuake::Draw();
+    BlastGround::Draw();
+}
+
 void RenderDarkHorseSkill(OBJECT* pObject, BMD* pModel)
 {
 	float  Matrix[3][4];
@@ -998,12 +1047,51 @@ void RenderDarkHorseSkill(OBJECT* pObject, BMD* pModel)
 
 	if (pObject && pModel)
 	{
+		const bool mountedImpact = pObject->Owner && pObject->Owner->Kind == KIND_PLAYER && World != WD_7ATLANSE &&
+			World != WD_10HEAVEN && !gMapManager->InHellas();
+		// The negative clock latches the hit until the mount changes action.
+		if (mountedImpact && pObject->LifeTime._runvalue < 0.0)
+			return;
+
+		const double castAge = pObject->LifeTime._runvalue;
 		pObject->WeaponLevel++;
 		pObject->LifeTime += timefac(1.f);
 
-		if (pObject->LifeTime.duration(10))
+		// Keep the original contracting air wave on the native cast clock.
+		const bool visibleCast = !mountedImpact || !g_isCharacterBuff(pObject->Owner, eBuff_Cloaking);
+		// Crossing a whole tick can otherwise emit the same wave again on the next frame.
+		const bool pulse = mountedImpact
+			? (castAge == 0.0 || (castAge < 10.0 && pObject->LifeTime._runvalue >= 10.0))
+			: pObject->LifeTime.duration(10);
+		if (visibleCast && pulse)
 		{
 			CreateEffect(BITMAP_SHOCK_WAVE, pObject->Position, pObject->Angle, pObject->Light);
+		}
+
+		if (mountedImpact)
+		{
+			// Contact is keyed to the mount pose. A timer at 20 ticks fires at frame 6.8.
+			const float contact = 8.f;
+			const bool release = pObject->AnimationFrame >= contact;
+			const float pullPhase = pObject->AnimationFrame / contact;
+			if (!visibleCast || release)
+				HorseQuake::StopPull(pObject);
+			else
+				HorseQuake::Charge(pObject, pObject->Position, (std::min)(.99f, pullPhase));
+
+			if (release)
+			{
+				if (visibleCast)
+				{
+					CreateEffect(MODEL_SKILL_FURY_STRIKE, pObject->Position, pObject->Angle, pObject->Light, 0, pObject, -1, 0, 2);
+					HorseQuake::Trigger(pObject->Position[0], pObject->Position[1], pObject->Position[2]);
+					if (Hero && pObject->Owner == &Hero->Object)
+						EarthQuake = -.48f;
+				}
+				pObject->LifeTime = -3;
+				pObject->WeaponLevel = -3;
+			}
+			return;
 		}
 		if (pObject->AnimationFrame < 8.0 || pObject->AnimationFrame > 9.5)
 		{
@@ -2212,6 +2300,7 @@ void MoveFishs()
 			}
 			Alpha(o);
 		}
+		WaterWorld::FishMoved(i, o->Live && o->Type == MODEL_FISH01, o->Position[0], o->Position[1], o->Position[2]);
 	}
 }
 

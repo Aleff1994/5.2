@@ -1,4 +1,4 @@
-ï»¿#pragma once
+#pragma once
 #include "supportingfeature.h"
 #include "ItemTooltip.h"
 #define MIN_PORT				55901
@@ -119,7 +119,7 @@ typedef struct
 	bool ExibirSoParty;
 	// ===================================================
 	// ===================================================
-	// Nomes customizÃ¡veis da barra de tÃ­tulo
+	// Nomes customizáveis da barra de título
 	// ===================================================
 	char TitleWCoinC[16];
 	char TitleWCoinP[16];
@@ -156,6 +156,8 @@ typedef struct
 	BYTE EventEntryType; // 0 level, 1 reset, 2 master reset, 3 no check, 4 level sem forcar classe 3
 	bool EnableBootsRunInSafeZone; // Permite correr na cidade usando botas +4 ou superior
 	bool LuckyWheelEnable; // Exibe/oculta a interface da roleta (MainInfo [Interface] LuckyWheel)
+    bool HideGroundItemTooltip; // Zero in old data.pak files: show details by default.
+    BYTE InventoryTooltipMode; // 0: normal, 1: reference 3D panel, 2: Look 2 card.
 	bool checkold_school() {
 		return this->LookAndFeel == 1 || this->LookAndFeel == 2;
 	};
@@ -163,6 +165,10 @@ typedef struct
 		return this->LookAndFeel == 3 || this->LookAndFeel == 4;
 	};
 } MAIN_FILE_INFO;
+static_assert(offsetof(MAIN_FILE_INFO, HideGroundItemTooltip) + 2 == sizeof(MAIN_FILE_INFO),
+    "Ground tooltip must fit the existing trailing padding");
+static_assert(offsetof(MAIN_FILE_INFO, InventoryTooltipMode) + 1 == sizeof(MAIN_FILE_INFO),
+    "Inventory tooltip must fit the existing header");
 
 struct TEXT_FILE_INFO
 {

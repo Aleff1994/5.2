@@ -1,9 +1,13 @@
 #pragma once
 namespace MeshSubmissionPolicy {
-// Intel HD 4600 paired offscreen test: 600 small draws, median 13.4 ms with
-// client arrays versus 20.8 ms with streamed vertices/GPU indices. This is a
-// driver-specific threshold, not a reduction in mesh or character detail.
-inline bool PreferClientArrays(bool intel,int vertices,int indices,bool enabled=true){
- return enabled && intel && vertices>0 && vertices<=512 && indices>0 && indices<=1536;
+// In-game forward/reverse trial on Intel HD 4600: the 512/1536
+// client-array boundary beat 256/768 and all-streaming at 38 players.
+// In dense crowds the 1024 boundary matched 2048 on the HD 4600.
+inline bool PreferClientArraysLimit(bool intel,int vertices,int indices,bool enabled,int limit){
+ return enabled && intel && limit>=128 && limit<=8192 && vertices>0 && vertices<=limit && indices>0 && indices<=limit*3;
+}
+inline bool PreferClientArrays(bool intel, int vertices, int indices, bool enabled = true, bool denseCrowd = false) {
+ const int limit = denseCrowd ? 1024 : 512;
+ return enabled && intel && vertices > 0 && vertices <= limit && indices > 0 && indices <= limit * 3;
 }
 }

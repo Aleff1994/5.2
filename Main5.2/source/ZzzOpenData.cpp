@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "SkillEffectTextures.h"
 #include "CGMProtect.h"
 
 #include "UIControls.h"
@@ -2480,10 +2481,11 @@ void SetMonsterSound(int Type, int s1, int s2, int s3, int s4, int s5, int s6 = 
 	}
 }
 
-void DeleteMonsters()
+void DeleteMonsters(bool keepKundun)
 {
 	for (int i = MODEL_MONSTER01; i < MODEL_MONSTER_END; i++)
-		gmClientModels->GetModel(i)->Release();
+		if (!keepKundun || i != MODEL_MONSTER01 + 64)
+			gmClientModels->GetModel(i)->Release();
 
 	//if (release)
 	//{
@@ -2492,7 +2494,8 @@ void DeleteMonsters()
 	//}
 
 	for (int i = SOUND_MONSTER; i < SOUND_MONSTER_END; i++)
-		ReleaseBuffer(i);
+		if (!keepKundun || i < SOUND_MONSTER + 232 || i > SOUND_MONSTER + 234)
+			ReleaseBuffer(i);
 
 	for (int i = SOUND_ELBELAND_RABBITSTRANGE_ATTACK01; i <= SOUND_ELBELAND_ENTERATLANCE01; i++)
 		ReleaseBuffer(i);
@@ -2500,8 +2503,6 @@ void DeleteMonsters()
 
 void OpenMonsterModel(int Type)
 {
-	g_ErrorReport.Write("OpenMonsterModel(%d)\r\n", Type);
-
 	int Index = MODEL_MONSTER01 + Type;
 
 	BMD* b = gmClientModels->GetModel(Index);
@@ -2509,6 +2510,7 @@ void OpenMonsterModel(int Type)
 	if (b->NumActions > 0 || b->NumMeshs > 0)
 		return;
 
+	g_ErrorReport.Write("OpenMonsterModel(%d)\r\n", Type);
 	gmClientModels->AccessModel(Index, "Data\\Monster\\", "Monster", Type + 1);
 
 	if (b->NumMeshs == 0)
@@ -4162,7 +4164,8 @@ void OpenMonsterModel(int Type)
 
 void OpenMonsterModels()
 {
-
+	// Load Kundun before viewport packets can spawn the boss.
+	OpenMonsterModel(64);
 }
 
 void OpenSkills()
@@ -4967,6 +4970,10 @@ void OpenImages()
 		LoadBitmap("Custom\\Interface\\BossLifeFill.tga", BITMAP_BOSSLIFE_FILL, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	}
 	LoadBitmap("Custom\\Interface\\BossRanking.tga", BITMAP_BOSSRANKING_FRAME, GL_LINEAR, GL_CLAMP_TO_EDGE);
+	LoadBitmap("Custom\\Interface\\IllustratedHeadFrame.tga", IMAGE_ILLUSTRATED_HEAD_FRAME, GL_LINEAR, GL_CLAMP_TO_EDGE, false);
+	LoadBitmap("Custom\\Interface\\IllustratedHeadHP.tga", IMAGE_ILLUSTRATED_HEAD_HP, GL_LINEAR, GL_CLAMP_TO_EDGE, false);
+	LoadBitmap("Custom\\Interface\\IllustratedHeadSD.tga", IMAGE_ILLUSTRATED_HEAD_SD, GL_LINEAR, GL_CLAMP_TO_EDGE, false);
+
 	LoadBitmap("Custom\\Interface\\VipWarehouse.tga", 35607, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	if (SEASON3B::g_pBossLifeBar == NULL)
 	{
@@ -5353,8 +5360,10 @@ void OpenLogoSceneData()
 	}
 	else if (gmProtect->SceneLogin == 2)
 	{
-		LoadBitmap("Logo\\Login02_Back01.jpg", BITMAP_LOG_IN + 9);
-		LoadBitmap("Logo\\Login02_Back02.jpg", BITMAP_LOG_IN + 10);
+		LoadBitmap("Logo\\Login02_Back01.jpg", BITMAP_LOG_IN + 9, GL_LINEAR,
+			gmProtect->LookAndFeel == 2 ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+		LoadBitmap("Logo\\Login02_Back02.jpg", BITMAP_LOG_IN + 10, GL_LINEAR,
+			gmProtect->LookAndFeel == 2 ? GL_CLAMP_TO_EDGE : GL_REPEAT);
 	}
 
 	//image
@@ -5624,6 +5633,8 @@ void OpenBasicData(HDC hDC)
 	LoadBitmap("Effect\\Spark01.jpg", BITMAP_JOINT_SPARK, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	LoadBitmap("Effect\\JointThunder01.jpg", BITMAP_JOINT_THUNDER, GL_LINEAR, GL_REPEAT);
 	LoadBitmap("Effect\\JointSpirit01.jpg", BITMAP_JOINT_SPIRIT, GL_LINEAR, GL_CLAMP_TO_EDGE);
+	LoadBitmap("Effect\\JointSpirit01.jpg", BITMAP_EVIL_SPIRIT_BLACK_TRAIL, GL_LINEAR, GL_CLAMP_TO_EDGE);
+	LoadBitmap("Skill\\dragon02.jpg", BITMAP_EVIL_SPIRIT_BLACK_HEAD, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	LoadBitmap("Effect\\JointLaser01.jpg", BITMAP_JOINT_ENERGY, GL_LINEAR);
 	LoadBitmap("Effect\\JointEnergy01.jpg", BITMAP_JOINT_HEALING, GL_LINEAR);
 	LoadBitmap("Effect\\JointLaser02.jpg", BITMAP_JOINT_LASER + 1, GL_LINEAR, GL_REPEAT);
@@ -6016,6 +6027,7 @@ void OpenBasicData(HDC hDC)
 	GMProtect->LoadingProgressive();
 	rUIMng.RenderTitleSceneUI(hDC, 6, 12);
 
+	OpenMonsterModels();
 	OpenSkills();
 	rUIMng.RenderTitleSceneUI(hDC, 7, 12);
 

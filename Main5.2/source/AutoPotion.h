@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <atomic>
 class CAutoPotion
 {
 public:
@@ -7,6 +8,8 @@ public:
     virtual ~CAutoPotion();
     void CreateAutoPotion();
     void CheckAutoPotion();
+    bool IsEnabled() const { return m_Potion.load(); }
+    void SetEnabled(bool enabled) { m_Potion.store(enabled); }
 
     // NOVO: chamado pela THREAD PRINCIPAL (dentro de winLoop, perto do ProtocolCompiler).
     // E' aqui, e so' aqui, que o pacote de uso de item e' de fato enviado.
@@ -14,7 +17,7 @@ public:
 
     static DWORD WINAPI AutoPotionWorker(CAutoPotion* AutoPotion);
 private:
-    bool m_Potion;            // Flag
+    std::atomic<bool> m_Potion{false};            // Flag
     HANDLE m_Thread;
     DWORD m_LastUseTick;      // ultimo tick (GetTickCount) em que o uso foi processado, usado pro cooldown
 

@@ -2,6 +2,7 @@
 #include "RenderBackend.h"
 #include "LegacyRenderBackend.h"
 #include "Modern/ModernRenderBackend.h"
+#include "Modern/TarkanGround.h"
 #include "Modern/ModernFrustum.h"
 #include "Modern/TerrainRenderer.h"
 #include "Modern/ModelRenderer.h"
@@ -69,6 +70,7 @@ bool RenderBackend::Initialize(RenderBackendRequest request, const RenderCapabil
 
 void RenderBackend::Shutdown()
 {
+    TarkanGround::Material().Reset();
 	if (m_ActiveType == RENDER_BACKEND_TYPE_MODERN)
 	{
 		m_ModernBackend.Shutdown();

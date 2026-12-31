@@ -1814,7 +1814,10 @@ extern int gix, giy;
 extern void MoveCharacter(CHARACTER* c, OBJECT* o);
 extern void MoveCharacterVisual(CHARACTER* c, OBJECT* o);
 
-void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview)
+void SetInvasionPreviewBounds(float* minimum, float* maximum);
+void RenderRankingPhotoCharacter(CHARACTER* c, OBJECT* o);
+
+void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview, bool fitPortrait)
 {
 	float fPos_x = m_iPos_x * 1.2f + m_iWidth / 2 - 50;
 	float fPos_y = m_iPos_y * 1.2f + m_iHeight * 1.2f - 62;
@@ -1838,15 +1841,34 @@ void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview)
 		SetPlayerStop(c);
 	}
 	MoveCharacter(c, o);
-	// Inventory portrait must not spawn a second set of world particles.
-	if (!inventoryPreview)
+	// UI portraits do not spawn a second set of world particles.
+	if (!inventoryPreview && !fitPortrait)
 		MoveCharacterVisual(c, o);
 	MoveBug(&m_PhotoHelper, TRUE);
 
+	const bool measurePortrait = fitPortrait && !m_PortraitFramingReady;
+	constexpr float portraitFitDistance = 10000.f;
+	const float pixelWidth = m_iWidth * g_fScreenRate_x;
+	const float pixelHeight = m_iHeight * g_fScreenRate_y;
 	glMatrixMode(GL_PROJECTION);
 	glPushMatrix();
 	glLoadIdentity();
-	if (CheckOption(UIPHOTOVIEWER_CANCONTROL))
+	if (fitPortrait)
+	{
+		const float aspect = pixelWidth / pixelHeight;
+		float fov = 1.5f;
+		if (m_PortraitFramingReady && m_PortraitHeight > 0.f)
+		{
+			// Fit the horizontal radius around the actor origin so every yaw
+			// shares the same pivot and camera distance.
+			const float span = max(m_PortraitHeight, 2.f * m_PortraitRadius / aspect);
+			const float nearestDepth = max(2000.f, portraitFitDistance - m_PortraitRadius);
+			fov = max(0.70f, 2.f * atanf(0.61f * span / nearestDepth) * (180.f / Q_PI));
+		}
+		glViewport2(m_iPos_x * g_fScreenRate_x, m_iPos_y * g_fScreenRate_y, pixelWidth, pixelHeight);
+		gluPerspective2(fov, aspect, 2000, 20000);
+	}
+	else if (CheckOption(UIPHOTOVIEWER_CANCONTROL))
 	{
 		glViewport2(m_iPos_x * g_fScreenRate_x, m_iPos_y * g_fScreenRate_y, m_iWidth * g_fScreenRate_x, 141 * g_fScreenRate_y);
 		gluPerspective2(1.f, (float)(m_iWidth * g_fScreenRate_x) / (float)(141 * g_fScreenRate_y), 2000, 20000);
@@ -1866,9 +1888,15 @@ void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview)
 
 	glRotatef(-90.0f, 1.f, 0.f, 0.f);
 	glRotatef(-90.0f, 0.f, 0.f, 1.f);
-	glTranslatef(-10000.0f, 0.0f, -75.f);
+	const float cameraDistance = fitPortrait ? portraitFitDistance / m_fCurrentZoom : 10000.f;
+	glTranslatef(-cameraDistance, 0.0f, fitPortrait ? 0.f : -75.f);
 
-	if (c->Helper.Type == MODEL_HELPER + 4)
+	if (fitPortrait)
+	{
+		const float centerZ = m_PortraitFramingReady ? m_PortraitCenterZ : 75.f;
+		glTranslatef(-o->Position[0], -o->Position[1], -(o->Position[2] + centerZ));
+	}
+	else if (c->Helper.Type == MODEL_HELPER + 4)
 	{
 		glTranslatef(-o->Position[0], -o->Position[1], -((o->Position[2] - 50.0f)) + m_fCurrentHeight);
 	}
@@ -1880,7 +1908,7 @@ void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview)
 	Vector(0.0f, 0.0f, m_fCurrentAngle, o->Angle);
 	// MoveBug runs before the preview angle is applied. Keep the companion's
 	// transform coupled to the character so a portrait drag rotates both.
-	if (inventoryPreview && m_PhotoHelper.Live)
+	if ((inventoryPreview || fitPortrait) && m_PhotoHelper.Live)
 	{
 		VectorCopy(o->Position, m_PhotoHelper.Position);
 		VectorCopy(o->Angle, m_PhotoHelper.Angle);
@@ -1902,10 +1930,18 @@ void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview)
 	glAlphaFunc(GL_GREATER, 0.2500000);
 
 	glDisable(GL_FOG);
+	if (fitPortrait)
+	{
+		glPushAttrib(GL_SCISSOR_BIT);
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(m_iPos_x * g_fScreenRate_x, WindowHeight - (m_iPos_y * g_fScreenRate_y + pixelHeight),
+			pixelWidth, pixelHeight);
+	}
 	glClear(GL_DEPTH_BUFFER_BIT);
 
-	o->Scale = 0.7f * m_fCurrentZoom;
-	m_PhotoHelper.Scale = m_fPhotoHelperScale * m_fCurrentZoom;
+	const float modelZoom = fitPortrait ? 0.73f : m_fCurrentZoom;
+	o->Scale = 0.7f * modelZoom;
+	m_PhotoHelper.Scale = m_fPhotoHelperScale * modelZoom;
 
 	Vector(0.9, 0.9, 0.9, o->Light);
 	Vector(1, 1, 1, m_PhotoHelper.Light);
@@ -1920,6 +1956,16 @@ void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview)
 	else if (c->Helper.Type == MODEL_HELPER + 3)
 		m_PhotoHelper.Position[2] += 25;
 
+	vec3_t minimum = { FLT_MAX, FLT_MAX, FLT_MAX };
+	vec3_t maximum = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+	const bool hideMeasurement = measurePortrait && !m_PortraitFramingReady;
+	if (measurePortrait) SetInvasionPreviewBounds(minimum, maximum);
+	GLboolean colorMask[4];
+	if (hideMeasurement)
+	{
+		glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+		glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	}
 	RenderBug(&m_PhotoHelper, TRUE);
 
 	if (c->Helper.Type == MODEL_HELPER + 2)
@@ -1927,7 +1973,30 @@ void CUIPhotoViewer::RenderPhotoCharacter(bool inventoryPreview)
 	else if (c->Helper.Type == MODEL_HELPER + 3)
 		m_PhotoHelper.Position[2] -= 25;
 
-	RenderCharacter(c, o);
+	if (fitPortrait) RenderRankingPhotoCharacter(c, o);
+	else RenderCharacter(c, o);
+	if (hideMeasurement)
+		glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+	if (measurePortrait)
+	{
+		SetInvasionPreviewBounds(nullptr, nullptr);
+		if (maximum[0] >= minimum[0] && maximum[1] >= minimum[1] && maximum[2] > minimum[2])
+		{
+			const float radiusX = max(fabsf(minimum[0] - o->Position[0]), fabsf(maximum[0] - o->Position[0]));
+			const float radiusY = max(fabsf(minimum[1] - o->Position[1]), fabsf(maximum[1] - o->Position[1]));
+			m_PortraitRadius = sqrtf(radiusX * radiusX + radiusY * radiusY);
+			m_PortraitCenterZ = (minimum[2] + maximum[2]) * 0.5f - o->Position[2];
+			m_PortraitHeight = maximum[2] - minimum[2];
+		}
+		else if (!m_PortraitFramingReady)
+		{
+			m_PortraitCenterZ = 75.f;
+			m_PortraitHeight = 0.f;
+			m_PortraitRadius = 0.f;
+		}
+		m_PortraitFramingReady = true;
+	}
+	if (fitPortrait) glPopAttrib();
 
 	//RenderBlurs();
 	//RenderJoints();

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Look2MatrixSettings.h"
 #include "resource.h"
 #include "ThemidaSDK.h"
 
@@ -12,6 +13,10 @@
 #include "WINHANDLE.h"
 #include "LoginTrace.h"
 #include "AutoPotion.h"
+#include "FrameCostProfile.h"
+
+void ProcessGamePacketsForFrame();
+
 CWINHANDLE::CWINHANDLE()
 {
 	hWnd = NULL;
@@ -71,7 +76,9 @@ HWND CWINHANDLE::Create(HINSTANCE hCurrentInst, mu_uint32 RenderSizeX, mu_uint32
 
 	if (this->CheckWndMode())
 	{
-		AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_BORDER | WS_CLIPCHILDREN, NULL);
+		const DWORD windowStyle = Look2Matrix::Active() && Look2Matrix::Current().borderless ? (WS_POPUP | WS_CLIPCHILDREN) :
+			(WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_BORDER | WS_CLIPCHILDREN);
+		AdjustWindowRect(&rc, windowStyle, NULL);
 
 		rc.right -= rc.left;
 		rc.bottom -= rc.top;
@@ -79,7 +86,7 @@ HWND CWINHANDLE::Create(HINSTANCE hCurrentInst, mu_uint32 RenderSizeX, mu_uint32
 		this->hWnd = CreateWindow(
 			windowName,
 			windowName,
-			WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_BORDER | WS_CLIPCHILDREN,
+			windowStyle,
 			(GetSystemMetrics(SM_CXSCREEN) - rc.right) / 2,
 			(GetSystemMetrics(SM_CYSCREEN) - rc.bottom) / 2,
 			rc.right,
@@ -170,16 +177,9 @@ void CWINHANDLE::InitSize(mu_uint32 RenderSizeX, mu_uint32 RenderSizeY)
 	}
 	else
 	{
-		if (WindowWidth >= 1920)
-		{
-			g_fScreenRate_x = 1.6f;
-			g_fScreenRate_y = 1.6f;
-		}
-		else
-		{
-			g_fScreenRate_x = 1.25f;
-			g_fScreenRate_y = 1.25f;
-		}
+		const float heightScale = 1.25f * WindowHeight / 768.f;
+		g_fScreenRate_x = (std::max)(1.25f, heightScale);
+		g_fScreenRate_y = g_fScreenRate_x;
 	}
 
 	iWinWidth = ((float)WindowWidth / g_fScreenRate_x);
@@ -191,7 +191,8 @@ void CWINHANDLE::SetFontSize(mu_uint32 FontSize)
 {
 	if (FontHeight != FontSize || FontHeight == -1)
 	{
-		int iFontSize = FontSize - 1;
+		const int iFontSize = (int)FontSize - 1;
+		const DWORD quality = NONANTIALIASED_QUALITY;
 
 		SAFE_DELETE_OBJET(g_hFont);
 		SAFE_DELETE_OBJET(g_hFontBold);
@@ -201,13 +202,13 @@ void CWINHANDLE::SetFontSize(mu_uint32 FontSize)
 
 		const char* fontname = res_setting.Getfontfamily();
 
-		g_hFont = CreateFont(iFontSize, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontname);
+		g_hFont = CreateFont(iFontSize, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, quality, DEFAULT_PITCH | FF_DONTCARE, fontname);
 
-		g_hFontBold = CreateFont(iFontSize, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontname);
+		g_hFontBold = CreateFont(iFontSize, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, quality, DEFAULT_PITCH | FF_DONTCARE, fontname);
 
-		g_hFontBig = CreateFont(iFontSize * 2, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontname);
+		g_hFontBig = CreateFont(iFontSize * 2, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, quality, DEFAULT_PITCH | FF_DONTCARE, fontname);
 
-		g_hFixFont = CreateFont(12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontname);
+		g_hFixFont = CreateFont(12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, quality, DEFAULT_PITCH | FF_DONTCARE, fontname);
 
 		// O nome e o nivel dos monstros acompanham a familia e o tamanho de fonte
 		// escolhidos nas configuracoes do jogo, em todos os Looks. O negrito e o
@@ -247,42 +248,92 @@ void CWINHANDLE::Resize(mu_uint32 RenderSizeX, mu_uint32 RenderSizeY)
 
 	if (this->CheckWndMode())
 	{
-		AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_BORDER | WS_CLIPCHILDREN, FALSE);
+		const DWORD style = static_cast<DWORD>(GetWindowLongPtr(hWnd, GWL_STYLE));
+		const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtr(hWnd, GWL_EXSTYLE));
+		AdjustWindowRectEx(&rc, style, GetMenu(hWnd) != NULL, exStyle);
 	}
 
 	SetWindowPos(this->GethWnd(), NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
 }
 
+void ApplyLook2Borderless(bool enabled)
+{
+	if (!Look2Matrix::Active() || !gwinhandle->CheckWndMode())
+		return;
+	HWND window = gwinhandle->GethWnd();
+	if (!window)
+		return;
+	RECT client = {};
+	RECT outer = {};
+	GetClientRect(window, &client);
+	GetWindowRect(window, &outer);
+	const DWORD oldStyle = static_cast<DWORD>(GetWindowLongPtr(window, GWL_STYLE));
+	const DWORD frameBits = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_BORDER | WS_POPUP;
+	const DWORD style = (oldStyle & ~frameBits) | (enabled ? WS_POPUP :
+		(WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_BORDER)) | WS_CLIPCHILDREN;
+	SetWindowLongPtr(window, GWL_STYLE, static_cast<LONG_PTR>(style));
+	AdjustWindowRectEx(&client, style, FALSE, static_cast<DWORD>(GetWindowLongPtr(window, GWL_EXSTYLE)));
+	SetWindowPos(window, NULL, outer.left, outer.top, client.right - client.left, client.bottom - client.top,
+		SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 MSG CWINHANDLE::winLoop()
 {
 	MSG msg = {};
+	using Clock = std::chrono::steady_clock;
+	using Milliseconds = std::chrono::duration<double, std::milli>;
+	auto lastSceneReturn = Clock::now();
+	auto& timing = FrameCostProfile::Timing();
 
 	while (msg.message != WM_QUIT)
 	{
+		const auto heartbeatStart = Clock::now();
 		this->UpdateWndActive();
 
-		if (PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE))
+        // WM_TIMER can starve behind network traffic. Keep the heartbeat
+        // on this same thread even when queued messages take priority.
+        MaintainGameHeartbeat();
+
+		const auto messageStart = Clock::now();
+		timing.heartbeatMs += Milliseconds(messageStart - heartbeatStart).count();
+		const bool hadMessage = PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE) != FALSE;
+		if (hadMessage)
 		{
 			if (!GetMessage(&msg, NULL, 0, 0))
 				break;
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
+			++timing.messages;
 		}
-		else
+
+		const auto messageEnd = Clock::now();
+		timing.messagePumpMs += Milliseconds(messageEnd - messageStart).count();
+		// Keep dispatching in order, but give the game a frame even when the
+		// Windows queue has not drained after a burst of messages.
+		const bool frameDue = SceneFlag == MAIN_SCENE && msg.message != WM_CLOSE && msg.message != WM_DESTROY &&
+			messageEnd - lastSceneReturn >= std::chrono::milliseconds(3);
+		if (!hadMessage || frameDue)
 		{
 			const bool windowMode = this->CheckWndMode();
 			const bool hiddenToTray = windowMode && this->CheckWndIconic();
 			if ((windowMode && !hiddenToTray) || (!windowMode && this->CheckWndActive()))
 			{
+				const bool inGame = SceneFlag == MAIN_SCENE;
+				const auto previousWaitEnd = timing.waitEnd;
 				Scene(g_hDC);
+				lastSceneReturn = Clock::now();
+				timing.sceneTailMs = inGame && timing.waitEnd != previousWaitEnd
+					? Milliseconds(lastSceneReturn - timing.waitEnd).count() : 0.0;
+				timing.messagePumpMs = timing.protocolMs = timing.heartbeatMs = 0.0;
+				timing.messages = 0;
 			}
-			else if (hiddenToTray)
+			else if (!hadMessage && hiddenToTray)
 			{
 				// F12 intentionally keeps the client in the tray.  Do not keep
 				// rendering an invisible game at full speed while it is hidden.
 				Sleep(20);
 			}
-			else if (!windowMode)
+			else if (!hadMessage && !windowMode)
 			{
 				if (GetForegroundWindow() != this->GethWnd())
 				{
@@ -309,7 +360,11 @@ MSG CWINHANDLE::winLoop()
 				}
 			}
 		}
-		ProtocolCompiler();
+		const auto protocolStart = Clock::now();
+		if (SceneFlag == MAIN_SCENE)
+			ProcessGamePacketsForFrame();
+		else
+			ProtocolCompiler();
 		g_pChatRoomSocketList->ProtocolCompile();
 
 		// NOVO: processa a intencao de uso de poucao sinalizada pela thread
@@ -317,6 +372,7 @@ MSG CWINHANDLE::winLoop()
 		// por esta thread (a principal), nunca pela thread do AutoPotion,
 		// eliminando a race condition no socket que causava o disconnect.
 		gAutoPotion.ProcessMainThread();
+		timing.protocolMs += Milliseconds(Clock::now() - protocolStart).count();
 	}
 
 	return msg;
@@ -366,18 +422,21 @@ mu_boolean CWINHANDLE::CheckWndMode()
 void CWINHANDLE::SetDisplayIndex(mu_uint8 index, mu_boolean Fontload)
 {
 	wndIndex = index;
-
 	ResolutionConfig* conf = this->LoadCurrentConfig();
-
-	this->InitSize(conf->width, conf->height);
-
-	this->SetFontSize(conf->fontsize);
-
-
-	if (Fontload == false)
+	unsigned int width = conf->width;
+	unsigned int height = conf->height;
+	if (!Fontload)
 	{
-		this->Resize(conf->width, conf->height);
+		this->Resize(width, height);
+		RECT client = {};
+		if (GetClientRect(hWnd, &client) && client.right > 0 && client.bottom > 0)
+		{
+			width = client.right;
+			height = client.bottom;
+		}
 	}
+	this->InitSize(width, height);
+	this->SetFontSize(conf->fontsize);
 }
 
 mu_uint8 CWINHANDLE::GetDisplayIndex()
@@ -618,7 +677,8 @@ LONG CWINHANDLE::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		case FD_CLOSE:
 			g_pChatListBox->AddText("", GlobalText[3], SEASON3B::TYPE_SYSTEM_MESSAGE);
 			SocketClient.Close();
-			CUIMng::Instance().PopUpMsgWin(MESSAGE_SERVER_LOST);
+			if (!g_pReconnectUI || g_pReconnectUI->GetReconnectStatus() != RECONNECT_STATUS_RECONNECT)
+				CUIMng::Instance().PopUpMsgWin(MESSAGE_SERVER_LOST);
 			break;
 		}
 		break;
@@ -690,8 +750,8 @@ LONG CWINHANDLE::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	{
 	case WM_MOUSEMOVE:
 	{
-		MouseRenderX = (float)LOWORD(lParam);
-		MouseRenderY = (float)HIWORD(lParam);
+		MouseRenderX = static_cast<float>(static_cast<short>(LOWORD(lParam)));
+		MouseRenderY = static_cast<float>(static_cast<short>(HIWORD(lParam)));
 
 		if (MouseRenderX < 0)
 			MouseRenderX = 0;
@@ -752,12 +812,16 @@ LONG CWINHANDLE::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		MouseMButtonPush = false;
 		if (MouseMButton)
 			MouseMButtonPop = true;
-		MouseRButton = false;
+		MouseMButton = false;
 		ReleaseCapture();
+		break;
+	case WM_CAPTURECHANGED:
+		MouseMButtonPush = false;
+		MouseMButton = false;
 		break;
 	case WM_MOUSEWHEEL:
 	{
-		MouseWheel = (short)HIWORD(wParam) / WHEEL_DELTA;
+		MouseWheel += GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
 	}
 	break;
 	case WM_IME_NOTIFY:

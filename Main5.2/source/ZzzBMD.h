@@ -160,10 +160,11 @@ typedef struct _Mesh_t
 	vec3_t* ExpandedPositions;
 	unsigned int ExpandedPositionGeneration;
 	// Glow UVs depend on the normal; keep hard edges by indexing vertex/normal pairs.
-	unsigned int* GlowIndices;
+	unsigned short* GlowIndices;
 	unsigned int GlowIndexBuffer;
 	void* GlowIndexContext;
 	int* GlowSourceCorners;
+	bool GlowPositionsInOrder;
 	int GlowVertexCount; // 0: unbuilt, -1: no useful sharing, >0: ready
 
 	_Mesh_t()
@@ -202,6 +203,7 @@ typedef struct _Mesh_t
 		GlowIndexBuffer = 0;
 		GlowIndexContext = NULL;
 		GlowSourceCorners = NULL;
+		GlowPositionsInOrder = false;
 		GlowVertexCount = 0;
 	}
 

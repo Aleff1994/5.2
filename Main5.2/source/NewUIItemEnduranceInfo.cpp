@@ -15,6 +15,7 @@
 #include "CGMProtect.h"
 
 extern float g_fScreenRate_x;
+extern float g_fScreenRate_y;
 
 using namespace SEASON3B;
 
@@ -559,6 +560,25 @@ void SEASON3B::CNewUIItemEnduranceInfo::RenderHPUI(int iX, int iY, unicode::t_ch
 		g_pRenderText->SetFont(g_hFont);
 		g_pRenderText->RenderText(iX + 3.f, iY + 2.f, pszName, 0, 0, RT3_SORT_LEFT);
 	}
+	else if (gmProtect->LookAndFeel == 4)
+	{
+		constexpr float width = 52.f;
+		const float fraction = iMaxLife > 0 ? max(0.f, min(1.f, (float)iLife / iMaxLife)) : 0.f;
+		glColor4f(0.1f, 0.09f, 0.08f, 0.85f);
+		RenderColor(iX, iY + 1.f, width, 11.f);
+		EndRenderColor();
+		EnableAlphaTest();
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+		RenderImageF(IMAGE_PETHP_FRAME, iX, iY + 12.f, width, 5.f);
+		if (fraction > 0.f)
+		{
+			const BITMAP_t& bar = Bitmaps[IMAGE_PETHP_BAR];
+			RenderImageF(IMAGE_PETHP_BAR, iX + 1.f, iY + 13.f, (width - 2.f) * fraction, 3.f,
+				0.f, 0.f, bar.output_width * fraction, bar.output_height);
+		}
+		g_pRenderText->SetFont(g_hFont);
+		g_pRenderText->RenderText(iX + 3, iY + 1, pszName, 0, 0, RT3_SORT_LEFT);
+	}
 	else
 	{
 		RenderColor(iX + 2, iY + 2, PETHP_FRAME_WIDTH - 4, PETHP_FRAME_HEIGHT - 10);
@@ -1086,8 +1106,16 @@ void SEASON3B::CNewUIItemEnduranceInfo::LoadImages()
 
 	char szHeadBarPath[128];
 
-	LoadBitmap("Interface\\newui_Pet_Back.tga", IMAGE_PETHP_FRAME, GL_LINEAR);
-	LoadBitmap("Interface\\newui_Pet_HpBar.jpg", IMAGE_PETHP_BAR, GL_LINEAR);
+	if (gmProtect->LookAndFeel == 4)
+	{
+		LoadBitmap("Interface\\Look-4\\Newui_Pet_Lifebar01.jpg", IMAGE_PETHP_FRAME, GL_LINEAR);
+		LoadBitmap("Interface\\Look-4\\Newui_Pet_Lifebar02.jpg", IMAGE_PETHP_BAR, GL_LINEAR);
+	}
+	else
+	{
+		LoadBitmap("Interface\\newui_Pet_Back.tga", IMAGE_PETHP_FRAME, GL_LINEAR);
+		LoadBitmap("Interface\\newui_Pet_HpBar.jpg", IMAGE_PETHP_BAR, GL_LINEAR);
+	}
 	sprintf(szHeadBarPath, "Interface\\HUD\\Look-%d\\HeadPlayerHPFrame.tga", iHeadBarLook);
 	LoadBitmap(szHeadBarPath, IMAGE_PLAYER_HPBAR, GL_NEAREST);
 	sprintf(szHeadBarPath, "Interface\\HUD\\Look-%d\\HeadPlayerSDFrame.tga", iHeadBarLook);
@@ -1186,6 +1214,18 @@ void UpdateRealRenderFPSCounter()
 	}
 }
 
+// HUD coordinates here are physical pixels. Pick a font that fits the slot
+// before drawing, leaving a pixel on each side for the edge of the letters.
+static HFONT HudLabelFont(int size)
+{
+	static HFONT fonts[6] = {};
+	HFONT& font = fonts[size - 10];
+	if (!font)
+		font = CreateFontA(-size, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+			OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+	return font ? font : g_hFontBold;
+}
+
 void SEASON3B::CNewUIItemEnduranceInfo::runtime_render_fps(float x, float y, float RenderSizeX)
 {
 	unicode::t_char szDebugText[128];
@@ -1193,28 +1233,44 @@ void SEASON3B::CNewUIItemEnduranceInfo::runtime_render_fps(float x, float y, flo
 
 	RenderImageF(IMAGE_BACK_FADED_R2, x, y, RenderSizeX, 15.0, 0.0, 0.0, 130.f, 126.0);
 
-	g_pRenderText->SetFont(g_hFontBold);
-	g_pRenderText->SetBgColor(0, 0, 0, 0);
+	const HFONT savedFont = g_pRenderText->GetFont();
+	const DWORD savedColor = g_pRenderText->GetTextColor();
+	const DWORD savedBg = g_pRenderText->GetBgColor();
+	g_pRenderText->SetBgColor(0);
+	char ping[64] = {};
 	unicode::_sprintf(szDebugText, gTextClien.Select("FPS REAL: %.0f", "REAL FPS: %.0f", "FPS REAL: %.0f"), measuredFps);
-
-	// One dark offset pass gives the small HUD font a clean, thicker edge
-	// without changing its position or replacing the original font.
-	g_pRenderText->SetTextColor(5, 10, 15, 235);
-	g_pRenderText->RenderFont(x + 21, y + 1, szDebugText, 0, 15.0, RT3_SORT_LEFT);
+	unicode::_sprintf(ping, "RTT: %d ms", gsteady_clock->get_ping_time());
+	const int left = (int)((x + 19.f) * g_fScreenRate_x + .5f);
+	const int right = (int)((x + RenderSizeX - 3.f) * g_fScreenRate_x + .5f);
+	const int height = (int)(15.f * g_fScreenRate_y + .5f);
+	const int top = (int)(y * g_fScreenRate_y + .5f);
+	const int preferred = (std::max)(11, (std::min)(15, (int)(8.f * g_fScreenRate_y + .5f)));
+	SIZE fpsSize = {}, pingSize = {};
+	for (int size = preferred; size >= 10; --size)
+	{
+		g_pRenderText->SetFont(HudLabelFont(size));
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), szDebugText, lstrlen(szDebugText), &fpsSize);
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), ping, lstrlen(ping), &pingSize);
+		if (fpsSize.cx + pingSize.cx + 9 <= right - left && fpsSize.cy <= height) break;
+		if (size == 10 && !(fpsSize.cx + pingSize.cx + 9 <= right - left))
+		{
+			unicode::_sprintf(szDebugText, "FPS: %.0f", measuredFps);
+			g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), szDebugText, lstrlen(szDebugText), &fpsSize);
+		}
+	}
+	const int pingX = right - pingSize.cx;
 	if (measuredFps >= 55.0f)
 		g_pRenderText->SetTextColor(45, 255, 95, 255);
 	else if (measuredFps >= 30.0f)
 		g_pRenderText->SetTextColor(255, 225, 45, 255);
 	else
 		g_pRenderText->SetTextColor(255, 55, 45, 255);
-	g_pRenderText->RenderFont(x + 20, y, szDebugText, 0, 15.0, RT3_SORT_LEFT);
-
-	unicode::_sprintf(szDebugText, "RTT: %d ms", gsteady_clock->get_ping_time());
-
-	g_pRenderText->SetTextColor(5, 10, 15, 235);
-	g_pRenderText->RenderFont(x + 96, y + 1, szDebugText, 0, 15.0, RT3_SORT_LEFT);
-	g_pRenderText->SetTextColor(70, 215, 255, 255);
-	g_pRenderText->RenderFont(x + 95, y, szDebugText, 0, 15.0, RT3_SORT_LEFT);
+	g_pRenderText->RenderTextClipped(left, top, szDebugText, (std::max)(1, pingX - left - 7), height, RT3_SORT_LEFT);
+	g_pRenderText->SetTextColor(93, 223, 255, 255);
+	g_pRenderText->RenderTextClipped(pingX, top, ping, 0, height, RT3_SORT_LEFT);
+	g_pRenderText->SetFont(savedFont);
+	g_pRenderText->SetTextColor(savedColor);
+	g_pRenderText->SetBgColor(savedBg);
 }
 
 void SEASON3B::CNewUIItemEnduranceInfo::runtime_render_map()

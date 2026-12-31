@@ -1,5 +1,6 @@
 
 #include "stdafx.h"
+#include "ThinTextOutline.h"
 
 #include "NewUIChatLogWindow.h"
 #include "NewUIManager.h"
@@ -9,6 +10,21 @@
 #include "ZzzInterface.h"
 #include "CGMProtect.h"
 #include "ScaleForm.h"
+
+extern HFONT GetReadableInterfaceFont(bool bold);
+extern bool g_cacheChatTextUploads;
+
+namespace
+{
+	class ChatTextUploadCacheScope
+	{
+		const bool previous = g_cacheChatTextUploads;
+
+	public:
+		ChatTextUploadCacheScope() { g_cacheChatTextUploads = true; }
+		~ChatTextUploadCacheScope() { g_cacheChatTextUploads = previous; }
+	};
+}
 
 using namespace SEASON3B;
 extern float MouseX;
@@ -138,7 +154,10 @@ bool SEASON3B::CNewUIChatLogWindow::RenderBackground()
 	// Looks 1/2 use the classic chat panel. Keep its transparency and frame,
 	// but lift the black background so Enter/F4 opens a clearer dark-gray box.
 	const float classicBack = gmProtect->checkold_school() ? 0.14f : 0.0f;
-	glColor4f(classicBack, classicBack, classicBack + (classicBack > 0.0f ? 0.02f : 0.0f), GetBackAlpha());
+	if (gmProtect->LookAndFeel == 4)
+		glColor4f(0.055f, 0.085f, 0.13f, GetBackAlpha());
+	else
+		glColor4f(classicBack, classicBack, classicBack + (classicBack > 0.f ? 0.02f : 0.f), GetBackAlpha());
 	RenderColor(fRenderPosX, fRenderPosY, fRenderSizeX, fRenderSizeY);
 	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 	DisableAlphaBlend();
@@ -272,6 +291,7 @@ bool SEASON3B::CNewUIChatLogWindow::RenderFrame()
 
 bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 {
+	const ChatTextUploadCacheScope textCache;
 	float fRenderPosX = m_WndPos.x;
 	float fRenderPosY = m_WndPos.y;
 
@@ -329,21 +349,27 @@ bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 		}
 
 		bool bRenderMessage = true;
-		g_pRenderText->SetFont(g_hFont);
+		g_pRenderText->SetFont(GetReadableInterfaceFont(false));
 
 		CMessageText* pMsgText = (*pvecMsgs)[iNextLine];
 
 		if (m_msgEnable[pMsgText->GetType()])
 		{
+			const bool outlined =
+				(pMsgText->GetType() == TYPE_SYSTEM_MESSAGE || pMsgText->GetType() == TYPE_GM_MESSAGE ||
+				 pMsgText->GetType() == TYPE_CHAT_MESSAGE || pMsgText->GetType() == TYPE_WHISPER_MESSAGE);
+			const ThinTextOutline messageOutline(outlined);
+			if (outlined)
+				g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 			if (pMsgText->GetType() == TYPE_WHISPER_MESSAGE)
 			{
 				g_pRenderText->SetBgColor(255, 200, 50, 150);
-				g_pRenderText->SetTextColor(0, 0, 0, 255);
+				g_pRenderText->SetTextColor(outlined ? RGBA(255, 212, 85, 255) : RGBA(0, 0, 0, 255));
 			}
 			else if (pMsgText->GetType() == TYPE_SYSTEM_MESSAGE)
 			{
-				g_pRenderText->SetBgColor(0, 0, 0, 150);
-				g_pRenderText->SetTextColor(100, 150, 255, 255);
+				g_pRenderText->SetBgColor(0, 0, 0, 148);
+				g_pRenderText->SetTextColor(111, 255, 74, 255);
 			}
 			else if (pMsgText->GetType() == TYPE_ERROR_MESSAGE)
 			{
@@ -379,13 +405,13 @@ bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 			{
 				g_pRenderText->SetBgColor(30, 30, 30, 200);
 				g_pRenderText->SetTextColor(250, 200, 50, 255);
-				g_pRenderText->SetFont(g_hFontBold);
+				g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 			}
 			else if (pMsgText->GetType() == TYPE_GENS_MESSAGE)
 			{
 				g_pRenderText->SetTextColor(0, 0, 0, 0xFFu);
 				g_pRenderText->SetBgColor(0xE6u, 0xE6u, 0xE9u, 0xC8u);
-				g_pRenderText->SetFont(g_hFontBold);
+				g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 			}
 			else
 			{
@@ -461,6 +487,15 @@ bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 				}
 				else
 				{
+					if (pMsgText->GetType() == TYPE_SYSTEM_MESSAGE)
+					{
+						g_pRenderText->SetBgColor(0, 0, 0, 0);
+						g_pRenderText->SetTextColor(0, 0, 0, 220);
+						if (!outlined)
+							g_pRenderText->RenderText(ptRenderPos.x + 1, ptRenderPos.y + 1, pMsgText->GetText().c_str());
+						g_pRenderText->SetBgColor(0, 0, 0, 148);
+						g_pRenderText->SetTextColor(111, 255, 74, 255);
+					}
 					if (!RenderCustomChatEmoticon(ptRenderPos.x, ptRenderPos.y, "", pMsgText->GetText()))
 						g_pRenderText->RenderText(ptRenderPos.x, ptRenderPos.y, pMsgText->GetText().c_str());
 				}
@@ -487,7 +522,10 @@ bool SEASON3B::CNewUIChatLogWindow::RenderBackground()
 
 	EnableAlphaTest();
 	const float classicBack = gmProtect->checkold_school() ? 0.14f : 0.0f;
-	glColor4f(classicBack, classicBack, classicBack + (classicBack > 0.0f ? 0.02f : 0.0f), GetBackAlpha());
+	if (gmProtect->LookAndFeel == 4)
+		glColor4f(0.055f, 0.085f, 0.13f, GetBackAlpha());
+	else
+		glColor4f(classicBack, classicBack, classicBack + (classicBack > 0.f ? 0.02f : 0.f), GetBackAlpha());
 	RenderColor(fRenderPosX, fRenderPosY, RenderSizeX, RenderSizeY);
 	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 	DisableAlphaBlend();
@@ -573,6 +611,7 @@ bool SEASON3B::CNewUIChatLogWindow::RenderFrame()
 
 bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 {
+	const ChatTextUploadCacheScope textCache;
 	float fRenderPosX = m_WndPos.x;
 	float fRenderPosY = m_WndPos.y - m_WndSize.cy + 5.0;
 
@@ -618,21 +657,27 @@ bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 		}
 
 		bool bRenderMessage = true;
-		g_pRenderText->SetFont(g_hFont);
+		g_pRenderText->SetFont(GetReadableInterfaceFont(false));
 
 		CMessageText* pMsgText = (*pvecMsgs)[iNextLine];
 
 		if (m_msgEnable[pMsgText->GetType()])
 		{
+			const bool outlined =
+				(pMsgText->GetType() == TYPE_SYSTEM_MESSAGE || pMsgText->GetType() == TYPE_GM_MESSAGE ||
+				 pMsgText->GetType() == TYPE_CHAT_MESSAGE || pMsgText->GetType() == TYPE_WHISPER_MESSAGE);
+			const ThinTextOutline messageOutline(outlined);
+			if (outlined)
+				g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 			if (pMsgText->GetType() == TYPE_WHISPER_MESSAGE)
 			{
 				g_pRenderText->SetBgColor(255, 200, 50, 150);
-				g_pRenderText->SetTextColor(0, 0, 0, 255);
+				g_pRenderText->SetTextColor(outlined ? RGBA(255, 212, 85, 255) : RGBA(0, 0, 0, 255));
 			}
 			else if (pMsgText->GetType() == TYPE_SYSTEM_MESSAGE)
 			{
-				g_pRenderText->SetBgColor(0, 0, 0, 150);
-				g_pRenderText->SetTextColor(100, 150, 255, 255);
+				g_pRenderText->SetBgColor(0, 0, 0, 148);
+				g_pRenderText->SetTextColor(111, 255, 74, 255);
 			}
 			else if (pMsgText->GetType() == TYPE_ERROR_MESSAGE)
 			{
@@ -668,13 +713,13 @@ bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 			{
 				g_pRenderText->SetBgColor(30, 30, 30, 200);
 				g_pRenderText->SetTextColor(250, 200, 50, 255);
-				g_pRenderText->SetFont(g_hFontBold);
+				g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 			}
 			else if (pMsgText->GetType() == TYPE_GENS_MESSAGE)
 			{
 				g_pRenderText->SetTextColor(0, 0, 0, 0xFFu);
 				g_pRenderText->SetBgColor(0xE6u, 0xE6u, 0xE9u, 0xC8u);
-				g_pRenderText->SetFont(g_hFontBold);
+				g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 			}
 			else
 			{
@@ -741,6 +786,15 @@ bool SEASON3B::CNewUIChatLogWindow::RenderMessages()
 				}
 				else
 				{
+					if (pMsgText->GetType() == TYPE_SYSTEM_MESSAGE)
+					{
+						g_pRenderText->SetBgColor(0, 0, 0, 0);
+						g_pRenderText->SetTextColor(0, 0, 0, 220);
+						if (!outlined)
+							g_pRenderText->RenderText(ptRenderPos.x + 1, ptRenderPos.y + 1, pMsgText->GetText().c_str());
+						g_pRenderText->SetBgColor(0, 0, 0, 148);
+						g_pRenderText->SetTextColor(111, 255, 74, 255);
+					}
 					if (!RenderCustomChatEmoticon(ptRenderPos.x, ptRenderPos.y, "", pMsgText->GetText()))
 						g_pRenderText->RenderText(ptRenderPos.x, ptRenderPos.y, pMsgText->GetText().c_str());
 				}
@@ -793,7 +847,7 @@ void SEASON3B::CNewUIChatLogWindow::Release()
 void SEASON3B::CNewUIChatLogWindow::SetPos(int x, int y)
 {
 	m_WndPos.x = x;
-	m_WndPos.y = y;
+	m_WndPos.y = y - (gmProtect->LookAndFeel == 4 ? 24 : 0);
 }
 
 #ifdef ITEM_CHAT_SELL_SYSTEM

@@ -2,6 +2,9 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "ThinTextOutline.h"
+#include "GroundItemLabel.h"
+#include "CGMProtect.h"
 #include "ZzzInfomation.h"
 #include "CComGem.h"
 #include "UIControls.h"
@@ -2838,6 +2841,72 @@ void CUIRenderTextOriginal::SetBgColor(DWORD dwColor)
 	m_dwBackColor = dwColor;
 }
 
+namespace
+{
+	struct ReadableFont
+	{
+		HFONT source = nullptr;
+		HFONT preview = nullptr;
+
+		~ReadableFont()
+		{
+			if (preview)
+				DeleteObject(preview);
+		}
+	};
+
+	ReadableFont g_readableFonts[2];
+}
+
+HFONT GetReadableInterfaceFont(bool bold)
+{
+	const HFONT source = bold ? g_hFontBold : g_hFont;
+	static const bool enabled = GetPrivateProfileIntA("SettingsFont", "ReadableTextPreview", 1, ".\\config.ini") != 0;
+	if (!enabled || !source)
+		return source;
+
+	auto& font = g_readableFonts[bold ? 1 : 0];
+	if (font.source == source)
+		return font.preview ? font.preview : source;
+
+	LOGFONTA description{};
+	if (!GetObjectA(source, sizeof(description), &description))
+		return source;
+
+	description.lfQuality = ANTIALIASED_QUALITY;
+	description.lfWeight = bold ? FW_BOLD : FW_SEMIBOLD;
+	description.lfHeight += description.lfHeight < 0 ? -1 : 1;
+	strcpy_s(description.lfFaceName, "Segoe UI");
+
+	if (font.preview)
+		DeleteObject(font.preview);
+	font.preview = CreateFontIndirectA(&description);
+	font.source = source;
+	return font.preview ? font.preview : source;
+}
+
+HFONT GetClassicPlayerNameFont()
+{
+	static HFONT font = CreateFontA(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+		DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+	return font;
+}
+
+HFONT GetWorldHeadLabelFont(bool guild)
+{
+	static HFONT fonts[] = {
+		CreateFontA(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+			DEFAULT_PITCH | FF_DONTCARE, "Verdana"),
+		CreateFontA(-12, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+			DEFAULT_PITCH | FF_DONTCARE, "Verdana")
+	};
+	const HFONT font = fonts[guild ? 1 : 0];
+	return font ? font : g_hFontBold;
+}
+
 void CUIRenderTextOriginal::SetFont(HFONT hFont)
 {
 	SelectObject(m_hFontDC, hFont);
@@ -2853,6 +2922,14 @@ void CUIRenderTextOriginal::WriteText(int iOffset, int iWidth, int iHeight)
 	BITMAP_t* pBitmapFont = &Bitmaps[BITMAP_FONT];
 
 	BYTE* buff = pBitmapFont->Buffer.data();
+	const HGDIOBJ selectedFont = GetCurrentObject(m_hFontDC, OBJ_FONT);
+	const bool smoothText = SceneFlag == MAIN_SCENE || ThinTextOutline::Active() || gmProtect->LookAndFeel == 4 || (selectedFont &&
+		(selectedFont == g_readableFonts[0].preview || selectedFont == g_readableFonts[1].preview ||
+			selectedFont == GetClassicPlayerNameFont() ||
+			selectedFont == GetWorldHeadLabelFont(false) || selectedFont == GetWorldHeadLabelFont(true)));
+    const bool expandBlack = GroundItemLabel::StrongStroke() && (m_dwTextColor & 0xffffffu) == 0;
+	iHeight = min(iHeight, LIMIT_HEIGHT);
+	iWidth = min(iWidth, LIMIT_WIDTH);
 
 	for (int y = 0; y < iHeight; ++y)
 	{
@@ -2860,7 +2937,7 @@ void CUIRenderTextOriginal::WriteText(int iOffset, int iWidth, int iHeight)
 		int DstIndex = y * LIMIT_WIDTH * 4;
 		for (int x = 0; x < iWidth; ++x)
 		{
-			if ((SrcIndex > iPitch * FontDCSize.cy) || (DstIndex > LIMIT_WIDTH * 4 * LIMIT_HEIGHT))
+			if ((SrcIndex + 2 >= iPitch * FontDCSize.cy) || (DstIndex + 3 >= LIMIT_WIDTH * 4 * LIMIT_HEIGHT))
 			{
 #ifdef _DEBUG
 				__asm { int 3 };
@@ -2868,13 +2945,24 @@ void CUIRenderTextOriginal::WriteText(int iOffset, int iWidth, int iHeight)
 				return;
 			}
 
-			if (*(m_pFontBuffer + SrcIndex) == 255)	// 글자
+			if (smoothText)
 			{
-				*((unsigned int*)(buff + DstIndex)) = m_dwTextColor;
+				BYTE coverage = m_pFontBuffer[SrcIndex + 1];
+				if (expandBlack)
+				{
+				    // Widen only the stroke mask. The foreground and glyph spacing stay intact.
+				    const int nearX = (std::max)(x > 0 ? m_pFontBuffer[SrcIndex-2] : 0, x+1 < iWidth ? m_pFontBuffer[SrcIndex+4] : 0);
+				    const int nearY = (std::max)(y > 0 ? m_pFontBuffer[SrcIndex+1-iPitch] : 0,
+				        y+1 < iHeight && SrcIndex+2+iPitch < iPitch*FontDCSize.cy ? m_pFontBuffer[SrcIndex+1+iPitch] : 0);
+				    coverage = BYTE((std::max)(int(coverage), (std::max)(nearX, nearY)*3/5));
+				}
+				const DWORD alpha = ((m_dwTextColor >> 24) * coverage + 127) / 255;
+				*((DWORD*)(buff + DstIndex)) = alpha != 0
+					? (m_dwTextColor & 0x00FFFFFFu) | (alpha << 24) : 0;
 			}
-			else									// 배경
+			else
 			{
-				*((unsigned int*)(buff + DstIndex)) = 0;
+				*((DWORD*)(buff + DstIndex)) = m_pFontBuffer[SrcIndex] == 255 ? m_dwTextColor : 0;
 			}
 			SrcIndex += 3;
 			DstIndex += 4;
@@ -2882,8 +2970,23 @@ void CUIRenderTextOriginal::WriteText(int iOffset, int iWidth, int iHeight)
 	}
 }
 
-void CUIRenderTextOriginal::UploadText(int sx, int sy, int Width, int Height, bool black_out)
+bool g_cacheChatTextUploads = false;
+
+void DrawHudStroke(int texture, float x, float y, float width, float height,
+                   float u, float v, float du, float dv);
+
+void CUIRenderTextOriginal::UploadText(int sx, int sy, int Width, int Height, bool black_out, bool outline)
 {
+    // Keep the original per-offset clipping for labels touching the viewport.
+    if (Width <= 0 || Height <= 0) return;
+    if (outline && (sx < 1 || sy < 1 || sx + Width >= (int)WindowWidth || sy + Height >= (int)WindowHeight))
+    {
+        UploadText(sx-1, sy, Width, Height);
+        UploadText(sx+1, sy, Width, Height);
+        UploadText(sx, sy-1, Width, Height);
+        UploadText(sx, sy+1, Width, Height);
+        return;
+    }
 	BITMAP_t* b = &Bitmaps[BITMAP_FONT];
 	float TextureU = 0.f, TextureV = 0.f;
 	const int uploadWidth = min(Width, (int)b->Width);
@@ -2913,46 +3016,35 @@ void CUIRenderTextOriginal::UploadText(int sx, int sy, int Width, int Height, bo
 
 	if (Width > 0 && Height > 0 && sx + Width > 0 && sy + Height > 0)
 	{
-		// A single font texture forced the CPU to wait for the GPU after almost
-		// every label. Text-heavy windows (especially Move Map) can issue more
-		// than one hundred uploads in one frame. A small texture ring keeps the
-		// uploads independent while previous labels are still being drawn.
-		if (!m_bTextUploadTexturesReady)
-		{
-			glGenTextures(TEXT_UPLOAD_TEXTURE_COUNT, m_TextUploadTextures);
-			for (int i = 0; i < TEXT_UPLOAD_TEXTURE_COUNT; ++i)
-			{
-				BindTexture(-static_cast<int>(m_TextUploadTextures[i]));
-				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)b->Width, (GLsizei)b->Height,
-					0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-			}
-			m_iTextUploadTextureIndex = 0;
-			m_bTextUploadTexturesReady = true;
-		}
-
-        // Compare raster pixels, so changing language, font or color never
-        // reuses stale labels. Share the existing 64 textures; no GPU growth.
-        const bool cacheLabels = g_pNewUISystem &&
-            g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_MOVEMAP);
+        // Reuse short HUD strings from the same bounded texture pool as chat.
+        // Exact pixel comparison still covers font, language, color and clipping.
         const int rowBytes = uploadWidth * 4;
         const int stride = (int)b->Width * 4;
+        const bool smallLabel = uploadWidth <= 128 && uploadHeight <= 24;
+        const bool cacheLabels = smallLabel || g_cacheChatTextUploads ||
+            (g_pNewUISystem && g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_MOVEMAP));
         unsigned long long hash = 14695981039346656037ULL;
         int slot = -1;
         if (cacheLabels)
         {
-            for (int y = 0; y < uploadHeight; ++y)
+            // The hash only filters candidates. Checking every row below
+            // guarantees an exact match even if sampled pixels collide.
+            const int sampleStep = (std::max)(1, uploadHeight / 4);
+            for (int y = 0; y < uploadHeight; y += sampleStep)
+            {
+                const BYTE* row = b->Buffer.data() + y * stride;
                 for (int x = 0; x < rowBytes; x += 4)
                 {
                     unsigned int pixel;
-                    memcpy(&pixel, b->Buffer.data() + y * stride + x, sizeof(pixel));
+                    memcpy(&pixel, row + x, sizeof(pixel));
                     hash = (hash ^ pixel) * 1099511628211ULL;
                 }
-            for (int i = 0; i < TEXT_UPLOAD_TEXTURE_COUNT; ++i)
+            }
+            // Check the newest slots first for labels drawn repeatedly.
+            for (int age = 1; age <= TEXT_UPLOAD_TEXTURE_COUNT; ++age)
             {
+                const int i = (m_iTextUploadTextureIndex + TEXT_UPLOAD_TEXTURE_COUNT - age)
+                    % TEXT_UPLOAD_TEXTURE_COUNT;
                 const TextUploadCacheEntry& e = m_TextUploadCache[i];
                 if (e.width != uploadWidth || e.height != uploadHeight || e.hash != hash ||
                     e.pixels.size() != (size_t)(rowBytes * uploadHeight)) continue;
@@ -2968,6 +3060,23 @@ void CUIRenderTextOriginal::UploadText(int sx, int sy, int Width, int Height, bo
         {
             slot = m_iTextUploadTextureIndex;
             m_iTextUploadTextureIndex = (slot + 1) % TEXT_UPLOAD_TEXTURE_COUNT;
+        }
+        // Allocate texture storage only when a slot is first needed. A short
+        // HUD or loading screen no longer has to initialize the whole ring.
+        if (m_TextUploadTextures[slot] == 0)
+        {
+            glGenTextures(1, &m_TextUploadTextures[slot]);
+            if (m_TextUploadTextures[slot] == 0)
+                return;
+
+            m_bTextUploadTexturesReady = true;
+            BindTexture(-static_cast<int>(m_TextUploadTextures[slot]));
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)b->Width, (GLsizei)b->Height,
+                0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         }
         const unsigned int textTexture = m_TextUploadTextures[slot];
         BindTexture(-static_cast<int>(textTexture));
@@ -3002,8 +3111,36 @@ void CUIRenderTextOriginal::UploadText(int sx, int sy, int Width, int Height, bo
 			RenderBitmap(-static_cast<int>(textTexture), (float)sx + 1.f, (float)sy + 1.f, (float)Width, (float)Height, TextureU, TextureV, TextureUWidth, TextureVHeight, false, false);
 			glColor4fv(fCurColor);
 		}
+        // One pixel lookup and one texture upload for all four edges.
+        if (outline)
+        {
+            DrawHudStroke(-static_cast<int>(textTexture), float(sx), float(sy), float(Width), float(Height), TextureU, TextureV, TextureUWidth, TextureVHeight);
+        }
+        else
+        {
 		RenderBitmap(-static_cast<int>(textTexture), (float)sx, (float)sy, (float)Width, (float)Height, TextureU, TextureV, TextureUWidth, TextureVHeight, false, false);
+        }
+
 	}
+}
+
+// Bake the stroke color into the glyph pixels. The texture may ignore GL tint.
+template<class Write, class Draw>
+static void DrawLabelPixels(DWORD& color, Write write, Draw draw)
+{
+	if (ThinTextOutline::Active() || SceneFlag == MAIN_SCENE)
+	{
+		const DWORD original = color;
+		const bool dark = GetRed(original) < 58 && GetGreen(original) < 58 && GetBlue(original) < 58;
+		color = (original & 0xff000000u) | (GroundItemLabel::BlackStroke() ? 0u : (dark ? 0x00e7efffu : 0x00040608u));
+		write();
+		color = original;
+
+        draw(true);
+	}
+	write();
+
+    draw(false);
 }
 
 void CUIRenderTextOriginal::RenderText(int iPos_x, int iPos_y, const unicode::t_char* pszText, int iBoxWidth, int iBoxHeight, int iSort, OUT SIZE* lpTextSize, bool black_out)
@@ -3115,7 +3252,7 @@ void CUIRenderTextOriginal::RenderText(int iPos_x, int iPos_y, const unicode::t_
 
 	const int LIMIT_WIDTH = 256;
 
-	if (m_dwBackColor != 0)
+	if (m_dwBackColor != 0 && !ThinTextOutline::Active())
 	{
 		EnableAlphaTest();
 		glColor4ub(GetRed(m_dwBackColor), GetGreen(m_dwBackColor), GetBlue(m_dwBackColor), GetAlpha(m_dwBackColor));
@@ -3140,8 +3277,11 @@ void CUIRenderTextOriginal::RenderText(int iPos_x, int iPos_y, const unicode::t_
 		if (i == iNumberOfSections - 1)
 			RealSectionLine.cx = iRealRenderWidth % LIMIT_WIDTH;
 
-		WriteText(LIMIT_WIDTH * i * 3 + iClipMove, RealSectionLine.cx, RealSectionLine.cy);
-		UploadText(RealBoxPos.x + LIMIT_WIDTH * i + iTab, RealBoxPos.y, RealSectionLine.cx, RealSectionLine.cy, black_out);
+		DrawLabelPixels(m_dwTextColor, [&]() {
+			WriteText(LIMIT_WIDTH * i * 3 + iClipMove, RealSectionLine.cx, RealSectionLine.cy);
+		}, [&](bool outline) {
+            UploadText(RealBoxPos.x + LIMIT_WIDTH * i + iTab, RealBoxPos.y, RealSectionLine.cx, RealSectionLine.cy, black_out && SceneFlag != MAIN_SCENE && !ThinTextOutline::Active(), outline);
+		});
 	}
 
 	if (lpTextSize)
@@ -3282,8 +3422,11 @@ void CUIRenderTextOriginal::RenderFont(int iPos_x, int iPos_y, const unicode::t_
 		if (i == iNumberOfSections - 1)
 			RealSectionLine.cx = iRealRenderWidth % LIMIT_WIDTH;
 
-		WriteText(LIMIT_WIDTH * i * 3 + iClipMove, RealSectionLine.cx, RealSectionLine.cy);
-		UploadText(RealBoxPos.x + LIMIT_WIDTH * i + iTab, RealBoxPos.y, RealSectionLine.cx, RealSectionLine.cy);
+		DrawLabelPixels(m_dwTextColor, [&]() {
+			WriteText(LIMIT_WIDTH * i * 3 + iClipMove, RealSectionLine.cx, RealSectionLine.cy);
+		}, [&](bool outline) {
+            UploadText(RealBoxPos.x + LIMIT_WIDTH * i + iTab, RealBoxPos.y, RealSectionLine.cx, RealSectionLine.cy, false, outline);
+		});
 	}
 
 	if (lpTextSize)
@@ -3401,7 +3544,7 @@ void CUIRenderTextOriginal::RenderTextClipped(float iPos_x, float iPos_y, const 
 
 	const int LIMIT_WIDTH = 256;
 
-	if (m_dwBackColor != 0)
+	if (!GroundItemLabel::BlackStroke() && m_dwBackColor != 0 && !ThinTextOutline::Active())
 	{
 		EnableAlphaTest();
 		glColor4ub(GetRed(m_dwBackColor), GetGreen(m_dwBackColor), GetBlue(m_dwBackColor), GetAlpha(m_dwBackColor));
@@ -3412,6 +3555,13 @@ void CUIRenderTextOriginal::RenderTextClipped(float iPos_x, float iPos_y, const 
 	if (pszText[0] != 0x0a)
 	{
 		::SetBkColor(m_hFontDC, RGB(0, 0, 0));
+		const HGDIOBJ font = GetCurrentObject(m_hFontDC, OBJ_FONT);
+		if (font == GetClassicPlayerNameFont() ||
+			font == GetWorldHeadLabelFont(false) || font == GetWorldHeadLabelFont(true))
+		{
+			const RECT bounds = { 0, 0, RealTextSize.cx, RealTextSize.cy };
+			::ExtTextOutA(m_hFontDC, 0, 0, ETO_OPAQUE, &bounds, "", 0, NULL);
+		}
 		::SetTextColor(m_hFontDC, RGB(255, 255, 255));
 		g_pMultiLanguage->_TextOut(m_hFontDC, 0, 0, pszText, lstrlen(pszText));
 	}
@@ -3424,8 +3574,11 @@ void CUIRenderTextOriginal::RenderTextClipped(float iPos_x, float iPos_y, const 
 		if (i == iNumberOfSections - 1)
 			RealSectionLine.cx = iRealRenderWidth % LIMIT_WIDTH;
 
-		WriteText(LIMIT_WIDTH * i * 3 + iClipMove, RealSectionLine.cx, RealSectionLine.cy);
-		UploadText(RealBoxPos.x + LIMIT_WIDTH * i + iTab, RealBoxPos.y, RealSectionLine.cx, RealSectionLine.cy, false);
+		DrawLabelPixels(m_dwTextColor, [&]() {
+			WriteText(LIMIT_WIDTH * i * 3 + iClipMove, RealSectionLine.cx, RealSectionLine.cy);
+		}, [&](bool outline) {
+            UploadText(RealBoxPos.x + LIMIT_WIDTH * i + iTab, RealBoxPos.y, RealSectionLine.cx, RealSectionLine.cy, false, outline);
+		});
 	}
 
 	if (lpTextSize)

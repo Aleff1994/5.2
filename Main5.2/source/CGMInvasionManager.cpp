@@ -1,19 +1,52 @@
-Ôªø#include "stdafx.h"
+#include "stdafx.h"
 #include "jpexs.h"
 #include "UIBaseDef.h"
 #include "UIControls.h"
 #include "CGMInvasionManager.h"
+#include "CBInterface.h"
 #include "NewUISystem.h"
 #include "ZzzCharacter.h"
 #include "ZzzAI.h"
 #include "MultiLanguage.h"
+#include "MapManager.h"
 
 extern int FontHeight;
 extern char* getMonsterName(int type);
 extern bool CharacterAnimation(CHARACTER* c, OBJECT* o);
 
+// HUD coordinates here are physical pixels. Pick a font that fits the slot
+// before drawing, leaving a pixel on each side for the edge of the letters.
+static HFONT HudLabelFont(int size)
+{
+	static HFONT fonts[6] = {};
+	HFONT& font = fonts[size - 10];
+	if (!font)
+		font = CreateFontA(-size, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+			OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+	return font ? font : g_hFontBold;
+}
+
 namespace
 {
+	const float MapPanelWidth = 260.f, MapPanelHeight = 190.f, ZoneMapSize = 150.f;
+	const int IMAGE_INVASION_MAP_ATLAS = BITMAP_MINI_MAP_BEGIN + 9;
+
+	void ZoneFill(float x, float y, float w, float h, BYTE r, BYTE g, BYTE b)
+	{
+		EnableAlphaTest(false);
+		glColor4ub(r, g, b, 255);
+		RenderColor(x, y, w, h);
+		EndRenderColor();
+	}
+
+	void ZoneText(float x, float y, const char* value, float width, DWORD color)
+	{
+		g_pRenderText->SetFont(g_hFontBold);
+		g_pRenderText->SetBgColor(0);
+		g_pRenderText->SetTextColor(color);
+		g_pRenderText->RenderFont(x, y, value, width, 16, width ? RT3_SORT_CENTER : RT3_SORT_LEFT);
+	}
+
 	const char* GetInvasionText(const char* english, const char* portuguese, const char* spanish)
 	{
 		if (g_pMultiLanguage == NULL)
@@ -76,15 +109,32 @@ void SEASON3B::CGMInvasionManager::SetInvasion(int Index, DWORD TimeRemaing, cha
 {
 	if (Index != -1 && Index >= 0 && Index < MAX_INVASION)
 	{
-		currentInvasion = Index;
+		if (TimeRemaing > 0 && currentInvasion == -1)
+		{
+			currentInvasion = Index;
+			m_SelectedZone = 0;
+		}
 		INVASION_GLOBAL_INFO& invasion = InvasionInfo[Index];
 
-		// Asignar la nueva informaci√≥n
+		// Asignar la nueva informaciÛn
 		invasion.index = Index;
 		invasion.Name = Name; // Si 'Name' es un char*, usa std::string para asignar directamente
 		invasion.TimeRemaing = TimeRemaing;
 		// Limpiar los monstruos previos si los hubiera
 		invasion.total_monster.clear();
+		if (TimeRemaing == 0)
+		{
+			invasion.zones.clear();
+			if (currentInvasion == Index)
+			{
+				currentInvasion = -1;
+				for (const auto& entry : InvasionInfo)
+					if (entry.second.TimeRemaing > 0) { currentInvasion = entry.first; break; }
+				m_SelectedZone = 0;
+			}
+		}
+		m_CountActive = static_cast<int>(std::count_if(InvasionInfo.begin(), InvasionInfo.end(),
+			[](const type_map_invasion::value_type& entry) { return entry.second.TimeRemaing > 0; }));
 	}
 }
 
@@ -223,7 +273,7 @@ void SEASON3B::CGMInvasionManager::RenderFrame(float RenderFrameX, float RenderF
 		|| g_pNewUISystem->IsVisible(INTERFACE_MASTER_LEVEL)
 		)
 	{
-		ClearBossPreview();
+		if (GetTickCount() - m_LastAgendaPreview > 250) ClearBossPreview();
 		return;
 	}
 
@@ -240,21 +290,27 @@ void SEASON3B::CGMInvasionManager::RenderFrame(float RenderFrameX, float RenderF
 
 		SEASON3B::RenderImageF(IMAGE_INVASION_SELECTOR, m_RenderFrameX, m_RenderFrameY, RenderSizeX, RenderSizeY / g_fScreenRate_y, 0.0, 0.0, 512.0, 96.0);
 
-		g_pRenderText->SetFont(g_hFontBold);
-
+		const HFONT savedFont = g_pRenderText->GetFont();
+		const DWORD savedColor = g_pRenderText->GetTextColor();
+		const DWORD savedBg = g_pRenderText->GetBgColor();
+		const char* title = Invasion && !Invasion->Name.empty() ? Invasion->Name.c_str() :
+			GetInvasionText("Invasion", "Invasao", "Invasion");
+		const int inset = static_cast<int>(21.f * g_fScreenRate_x + .5f);
+		const int available = (std::max)(1, static_cast<int>(RenderSizeX * g_fScreenRate_x) - inset * 2);
+		const int preferred = (std::max)(12, (std::min)(15, static_cast<int>(RenderSizeY * .62f)));
+		for (int size = preferred; size >= 10; --size)
+		{
+			g_pRenderText->SetFont(HudLabelFont(size));
+			SIZE extent = {};
+			g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), title, lstrlen(title), &extent);
+			if (extent.cx + 2 <= available && extent.cy + 2 <= RenderSizeY) break;
+		}
 		g_pRenderText->SetBgColor(0);
-		g_pRenderText->SetTextColor(CLRDW_YELLOW);
-
-		if (Invasion != NULL && Invasion->Name[0] != '\0')
-		{
-			g_pRenderText->RenderTextClipped(_ScreenX, _ScreenY, Invasion->Name.c_str(), (RenderSizeX * g_fScreenRate_x), RenderSizeY, RT3_SORT_CENTER);
-		}
-		else
-		{
-			g_pRenderText->RenderTextClipped(_ScreenX, _ScreenY,
-				GetInvasionText("Invasion", "Invasao", "Invasion"),
-				(RenderSizeX * g_fScreenRate_x), RenderSizeY, RT3_SORT_CENTER);
-		}
+		g_pRenderText->SetTextColor(255, 221, 115, 255);
+		g_pRenderText->RenderTextClipped(_ScreenX + inset, _ScreenY, title, available, RenderSizeY, RT3_SORT_CENTER);
+		g_pRenderText->SetFont(savedFont);
+		g_pRenderText->SetTextColor(savedColor);
+		g_pRenderText->SetBgColor(savedBg);
 
 		if (m_CountActive > 0)
 		{
@@ -325,11 +381,11 @@ void SEASON3B::CGMInvasionManager::RenderFrame(float RenderFrameX, float RenderF
 		if (hoveredBoss != NULL)
 			RenderBossHover(hoveredBoss, hoveredBossY);
 		else
-			ClearBossPreview();
+			if (GetTickCount() - m_LastAgendaPreview > 250) ClearBossPreview();
 	}
 	else
 	{
-		ClearBossPreview();
+		if (GetTickCount() - m_LastAgendaPreview > 250) ClearBossPreview();
 	}
 }
 
@@ -418,6 +474,8 @@ bool SEASON3B::CGMInvasionManager::EnsureBossPreview(int monsterIndex)
 	return true;
 }
 
+void SetInvasionPreviewBounds(float* minimum, float* maximum);
+
 void SEASON3B::CGMInvasionManager::RenderBossPreview3D(float x, float y, float width, float height)
 {
 	if (m_BossPreview == NULL || !m_BossPreview->Object.Live)
@@ -449,20 +507,11 @@ void SEASON3B::CGMInvasionManager::RenderBossPreview3D(float x, float y, float w
 	model->PlayAnimation(&o->AnimationFrame, &o->PriorAnimationFrame,
 		&o->PriorAction, 0.08f, o->Position, o->Angle);
 	FogEnable = false;
-	if (m_BossPreviewMeasuredSize > 1.0f)
-	{
-		const float targetSize = min(width - 8.0f, height - 14.0f);
-		m_BossPreviewRenderScale = targetSize / m_BossPreviewMeasuredSize;
-		m_BossPreviewRenderScale = min(0.95f, max(0.38f, m_BossPreviewRenderScale));
-	}
-	else
-	{
-		const float boxWidthY = o->BoundingBoxMax[1] - o->BoundingBoxMin[1];
-		const float boxHeight = o->BoundingBoxMax[2] - o->BoundingBoxMin[2];
-		const float horizontalSize = boxWidthY * (height / max(1.0f, width));
-		const float fitSize = max(1.0f, max(boxHeight, horizontalSize));
-		m_BossPreviewRenderScale = min(0.95f, max(0.38f, min(width - 8.0f, height - 14.0f) / fitSize));
-	}
+	const float aspect = (width * g_fScreenRate_x) / max(1.0f, height * g_fScreenRate_y);
+	const bool measuring = m_BossPreviewMeasuredSize <= 1.0f;
+	// At distance 10000, the 1-degree projection is about 175 units tall.
+	// Leave space around the animated silhouette and attached weapons.
+	m_BossPreviewRenderScale = measuring ? 0.20f : min(0.95f, 136.0f / m_BossPreviewMeasuredSize);
 
 	const float modelCenterY = (m_BossPreviewMeasuredSize > 1.0f) ?
 		m_BossPreviewCenterY * m_BossPreviewRenderScale :
@@ -495,6 +544,8 @@ void SEASON3B::CGMInvasionManager::RenderBossPreview3D(float x, float y, float w
 	Vector(0.0f, 0.0f, 70.0f + sinf((float)timeGetTime() * 0.0015f) * 12.0f, o->Angle);
 	o->Scale = m_BossPreviewRenderScale;
 	c->HideShadow = true;
+	if (c->MonsterIndex == 135 && !Bitmaps.FindTexture(BITMAP_WHITE_WIZARD))
+		LoadBitmap("Monster\\King11.jpg", BITMAP_WHITE_WIZARD, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	Vector(0.95f, 0.95f, 0.95f, o->Light);
 
 	DisableAlphaBlend();
@@ -504,49 +555,32 @@ void SEASON3B::CGMInvasionManager::RenderBossPreview3D(float x, float y, float w
 	glDepthFunc(GL_LEQUAL);
 	glAlphaFunc(GL_GREATER, 0.25f);
 	glDisable(GL_FOG);
+	// Limit the depth clear to the preview so the scene keeps its depth buffer.
+	glPushAttrib(GL_SCISSOR_BIT);
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(static_cast<GLint>(x * g_fScreenRate_x),
+		static_cast<GLint>(WindowHeight - (y + height) * g_fScreenRate_y),
+		static_cast<GLsizei>(width * g_fScreenRate_x),
+		static_cast<GLsizei>(height * g_fScreenRate_y));
 	glClear(GL_DEPTH_BUFFER_BIT);
+
+	vec3_t visualMin = { FLT_MAX, FLT_MAX, FLT_MAX };
+	vec3_t visualMax = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+	if (measuring)
+		SetInvasionPreviewBounds(visualMin, visualMax);
 	RenderCharacter(c, o);
-
-	// Mede os vertices que acabaram de ser transformados pelo proprio modelo.
-	// Isto fornece o centro visual real mesmo para bosses assimetricos, altos,
-	// largos ou com origem deslocada. O valor e aplicado no quadro seguinte.
-	if (model != NULL && m_BossPreviewMeasuredSize <= 1.0f)
+	if (measuring)
 	{
-		vec3_t visualMin;
-		vec3_t visualMax;
-		Vector(999999.0f, 999999.0f, 999999.0f, visualMin);
-		Vector(-999999.0f, -999999.0f, -999999.0f, visualMax);
-		bool hasVertices = false;
-		for (int meshIndex = 0; meshIndex < model->NumMeshs && meshIndex < MAX_MESH; ++meshIndex)
+		SetInvasionPreviewBounds(nullptr, nullptr);
+		if (visualMax[1] >= visualMin[1] && visualMax[2] >= visualMin[2])
 		{
-			Mesh_t* mesh = &model->Meshs[meshIndex];
-			for (int vertexIndex = 0; vertexIndex < mesh->NumVertices && vertexIndex < MAX_VERTICES; ++vertexIndex)
-			{
-				float* vertex = VertexTransform[meshIndex][vertexIndex];
-				for (int axis = 0; axis < 3; ++axis)
-				{
-					visualMin[axis] = min(visualMin[axis], vertex[axis]);
-					visualMax[axis] = max(visualMax[axis], vertex[axis]);
-				}
-				hasVertices = true;
-			}
-		}
-
-		if (hasVertices)
-		{
-			// VertexTransform ja contem BodyOrigin (posicao no mundo). Retiramos
-			// essa origem para guardar somente o centro local do modelo; caso
-			// contrario a posicao seria descontada duas vezes no proximo quadro.
-			const float measuredScale = max(0.001f, o->Scale);
-			m_BossPreviewCenterY = (((visualMin[1] + visualMax[1]) * 0.5f) -
-				model->BodyOrigin[1]) / measuredScale;
-			m_BossPreviewCenterZ = (((visualMin[2] + visualMax[2]) * 0.5f) -
-				model->BodyOrigin[2]) / measuredScale;
-			const float visualWidth = visualMax[1] - visualMin[1];
-			const float visualHeight = visualMax[2] - visualMin[2];
-			m_BossPreviewMeasuredSize = max(visualWidth, visualHeight) / measuredScale;
+			m_BossPreviewCenterY = ((visualMin[1] + visualMax[1]) * 0.5f - o->Position[1]) / o->Scale;
+			m_BossPreviewCenterZ = ((visualMin[2] + visualMax[2]) * 0.5f - o->Position[2]) / o->Scale;
+			const float fitHeight = max(visualMax[2] - visualMin[2], (visualMax[1] - visualMin[1]) / aspect);
+			m_BossPreviewMeasuredSize = max(2.0f, fitHeight / o->Scale);
 		}
 	}
+	glPopAttrib();
 
 	o->Scale = oldScale;
 	VectorCopy(oldAngle, o->Angle);
@@ -578,7 +612,7 @@ void SEASON3B::CGMInvasionManager::NextInvasion()
 	auto it = InvasionInfo.find(currentInvasion);
 
 LABEL_REPEAT:
-	// Si no existe o ya est√° al final, no hay siguiente
+	// Si no existe o ya est· al final, no hay siguiente
 	if (it == InvasionInfo.end() || std::next(it) == InvasionInfo.end())
 	{
 		return; // Retornar si no hay siguiente clave
@@ -624,7 +658,7 @@ INVASION_GLOBAL_INFO* SEASON3B::CGMInvasionManager::FindInvasion(int Index)
 	// Buscar en el map usando find
 	auto it = InvasionInfo.find(Index);
 
-	// Verificar si se encontr√≥ el elemento
+	// Verificar si se encontrÛ el elemento
 	if (it != InvasionInfo.end())
 	{
 		// Devolver un puntero al valor asociado (INVASION_GLOBAL_INFO)
@@ -632,4 +666,239 @@ INVASION_GLOBAL_INFO* SEASON3B::CGMInvasionManager::FindInvasion(int Index)
 	}
 
 	return NULL;
+}
+
+
+bool SEASON3B::CGMInvasionManager::HandleMapClick(float left, float top, const INVASION_GLOBAL_INFO& invasion)
+{
+	if (!SEASON3B::CheckMouseIn(left, top, MapPanelWidth, MapPanelHeight))
+		return false;
+	if (!SEASON3B::IsRelease(VK_LBUTTON))
+		return true;
+
+	const size_t active = m_SelectedZone < invasion.zones.size() ? m_SelectedZone : 0;
+	const auto& zone = invasion.zones[active];
+	const float mapLeft = left + 10.f, mapTop = top + 28.f;
+	for (size_t i = 0; i < invasion.zones.size(); ++i)
+	{
+		const auto& pin = invasion.zones[i];
+		if (pin.map != zone.map)
+			continue;
+		const float px = mapLeft + pin.x * ZoneMapSize / 256.f;
+		const float py = mapTop + (255 - pin.y) * ZoneMapSize / 256.f;
+		if (SEASON3B::CheckMouseIn(px - 7.f, py - 7.f, 14.f, 14.f))
+		{
+			m_SelectedZone = i;
+			return true;
+		}
+	}
+
+	const bool prev = SEASON3B::CheckMouseIn(left + 174.f, top + 156.f, 32.f, 20.f);
+	const bool next = SEASON3B::CheckMouseIn(left + 214.f, top + 156.f, 32.f, 20.f);
+	if (prev || next)
+		m_SelectedZone = (active + invasion.zones.size() + (next ? 1 : -1)) % invasion.zones.size();
+	return true;
+}
+
+void SEASON3B::CGMInvasionManager::RenderMapPanel(float left, float top, const INVASION_GLOBAL_INFO& invasion)
+{
+	const size_t active = m_SelectedZone < invasion.zones.size() ? m_SelectedZone : 0;
+	const bool hasZones = !invasion.zones.empty();
+	const bool isActive = invasion.TimeRemaing > 0;
+	const INVASION_MAP_ZONE noZone = { static_cast<BYTE>(gMapManager->currentMap), 0, 0, 0, 0, false };
+	const auto& zone = hasZones ? invasion.zones[active] : noZone;
+	if (m_MapLoaded != zone.map)
+	{
+		if (m_MapAvailable)
+			DeleteBitmap(IMAGE_INVASION_MAP_ATLAS);
+		m_MapLoaded = zone.map;
+		char path[96];
+		sprintf_s(path, "Data\\FullMiniMap\\World%d.ozt", zone.map + 1);
+		FILE* file = fopen(path, "rb");
+		m_MapAvailable = file != NULL;
+		if (file)
+		{
+			fclose(file);
+			sprintf_s(path, "FullMiniMap\\World%d.tga", zone.map + 1);
+			LoadBitmap(path, IMAGE_INVASION_MAP_ATLAS, GL_LINEAR);
+		}
+	}
+
+	glColor4f(1.f, 1.f, 1.f, 1.f);
+	ZoneFill(left, top, MapPanelWidth, MapPanelHeight, 107, 88, 59);
+	ZoneFill(left + 1, top + 1, MapPanelWidth - 2, MapPanelHeight - 2, 32, 29, 23);
+	ZoneFill(left + 1, top + 1, MapPanelWidth - 2, 22, 43, 36, 26);
+	const float mapLeft = left + 10.f, mapTop = top + 28.f;
+	if (m_MapAvailable)
+	{
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+		RenderBitmap(IMAGE_INVASION_MAP_ATLAS, mapLeft, mapTop, ZoneMapSize, ZoneMapSize);
+	}
+	else
+	{
+		ZoneFill(mapLeft, mapTop, ZoneMapSize, ZoneMapSize, 30, 31, 27);
+		for (int i = 1; i < 4; ++i)
+		{
+			ZoneFill(mapLeft + i * ZoneMapSize / 4.f, mapTop, 1.f, ZoneMapSize, 85, 78, 61);
+			ZoneFill(mapLeft, mapTop + i * ZoneMapSize / 4.f, ZoneMapSize, 1.f, 85, 78, 61);
+		}
+	}
+
+	char text[96];
+	int total = 0, alive = 0;
+	for (const auto& pin : invasion.zones)
+	{
+		if (pin.map == zone.map)
+		{
+			total += pin.total;
+			alive += pin.alive;
+		}
+	}
+
+	for (size_t i = 0; i < invasion.zones.size(); ++i)
+	{
+		const auto& pin = invasion.zones[i];
+		if (pin.map != zone.map)
+			continue;
+		const float px = mapLeft + pin.x * ZoneMapSize / 256.f;
+		const float py = mapTop + (255 - pin.y) * ZoneMapSize / 256.f;
+		if (pin.bossAlive)
+		{
+			const float radius = i == active ? 10.f : 9.f;
+			ZoneFill(px - radius, py - radius, 2.f * radius, 2.f * radius, 233, 181, 91);
+			ZoneFill(px - radius + 1.f, py - radius + 1.f, 2.f * radius - 2.f, 2.f * radius - 2.f, 118, 27, 21);
+			ZoneText(px - 8.f, py - 7.f, "B", 16.f, CLRDW_GOLD);
+			continue;
+		}
+		if (i == active)
+			ZoneFill(px - 8.f, py - 8.f, 16.f, 16.f, 205, 158, 86);
+		if (pin.alive)
+			ZoneFill(px - 7.f, py - 7.f, 14.f, 14.f, 127, 61, 30);
+		else
+			ZoneFill(px - 7.f, py - 7.f, 14.f, 14.f, 44, 83, 63);
+		if (pin.alive)
+			sprintf_s(text, "%d", pin.alive);
+		else
+			strcpy_s(text, "OK");
+		ZoneText(px - 8.f, py - 8.f, text, 16.f, CLRDW_WHITE);
+	}
+
+	ZoneText(left + 11.f, top + 3.f, isActive ? invasion.Name.c_str() :
+		GetInvasionText("No active invasion", "Nenhuma invasao ativa", "Sin invasion activa"), 235.f, CLRDW_GOLD);
+	ZoneText(left + 173.f, top + 138.f, gMapManager->GetMapName(zone.map), 78.f, CLRDW_WHITE);
+	if (!isActive)
+	{
+		ZoneText(left + 173.f, top + 34.f, GetInvasionText("Current map", "Mapa atual", "Mapa actual"), 78.f, CLRDW_GOLD);
+		ZoneText(left + 173.f, top + 59.f, GetInvasionText("No targets", "Sem alvos", "Sin objetivos"), 78.f, CLRDW_WHITE);
+		return;
+	}
+
+	const DWORD seconds = invasion.TimeRemaing;
+	sprintf_s(text, "%02u:%02u:%02u", seconds / 3600, seconds / 60 % 60, seconds % 60);
+	ZoneText(left + 173.f, top + 29.f, text, 0, CLRDW_GOLD);
+	if (!hasZones)
+	{
+		ZoneText(left + 173.f, top + 56.f, GetInvasionText("No map data", "Sem regioes", "Sin zonas"), 78.f, CLRDW_WHITE);
+		return;
+	}
+	sprintf_s(text, GetInvasionText("Map: %d/%d alive", "Mapa: %d/%d vivos", "Mapa: %d/%d vivos"), alive, total);
+	ZoneText(left + 173.f, top + 51.f, text, 0, CLRDW_WHITE);
+	sprintf_s(text, GetInvasionText("Sector %u/%u", "Regiao %u/%u", "Zona %u/%u"),
+		static_cast<unsigned>(active + 1), static_cast<unsigned>(invasion.zones.size()));
+	ZoneText(left + 173.f, top + 75.f, text, 0, CLRDW_GOLD);
+	sprintf_s(text, "%s %d, %d", GetInvasionText("Near", "Perto de", "Cerca de"), zone.x, zone.y);
+	ZoneText(left + 173.f, top + 93.f, text, 0, CLRDW_WHITE);
+	if (zone.alive)
+		sprintf_s(text, GetInvasionText("%d/%d alive", "%d/%d vivos", "%d/%d vivos"), zone.alive, zone.total);
+	else
+		strcpy_s(text, GetInvasionText("Cleared", "Concluida", "Completa"));
+	ZoneText(left + 173.f, top + 112.f, text, 0, CLRDW_WHITE);
+	if (zone.bossAlive)
+		ZoneText(left + 173.f, top + 125.f, GetInvasionText("B - Boss alive", "B - Chefe vivo", "B - Jefe vivo"), 78.f, CLRDW_GOLD);
+	ZoneFill(left + 174.f, top + 156.f, 32.f, 20.f, 70, 51, 33);
+	ZoneFill(left + 214.f, top + 156.f, 32.f, 20.f, 70, 51, 33);
+	ZoneText(left + 174.f, top + 156.f, "<", 32.f, CLRDW_GOLD);
+	ZoneText(left + 214.f, top + 156.f, ">", 32.f, CLRDW_GOLD);
+}
+
+void SEASON3B::CGMInvasionManager::SetMapZones(int index, std::vector<INVASION_MAP_ZONE>& zones)
+{
+	auto* invasion = FindInvasion(index);
+	if (!invasion)
+		return;
+
+	if (index == currentInvasion && invasion->zones.empty())
+	{
+		const auto boss = std::find_if(zones.begin(), zones.end(), [](const INVASION_MAP_ZONE& zone) { return zone.bossAlive; });
+		if (boss != zones.end())
+			m_SelectedZone = static_cast<size_t>(boss - zones.begin());
+	}
+	invasion->zones.swap(zones);
+}
+bool SEASON3B::CGMInvasionManager::RenderAgendaMap(float left, float top)
+{
+	const auto* invasion = FindInvasion(currentInvasion);
+	if (!invasion || invasion->TimeRemaing == 0)
+	{
+		static const INVASION_GLOBAL_INFO idle = {};
+		RenderMapPanel(left, top, idle);
+		return false;
+	}
+	if (!invasion->zones.empty())
+		HandleMapClick(left, top, *invasion);
+	RenderMapPanel(left, top, *invasion);
+	return true;
+}
+bool SEASON3B::CGMInvasionManager::RenderAgendaPortrait(float x, float y, float width, float height)
+{
+	const auto* invasion = FindInvasion(currentInvasion);
+	if (!invasion || invasion->TimeRemaing == 0 || invasion->total_monster.empty())
+		return false;
+
+	// Use a living monster when possible. Prefer the named boss over other classes.
+	const INVASION_MONSTER_INFO* chosen = nullptr;
+	for (const auto& monster : invasion->total_monster)
+	{
+		if (monster.MonsterCount <= monster.Monster_Kill)
+			continue;
+		if (!chosen || monster.MonsterIndex > chosen->MonsterIndex)
+			chosen = &monster;
+		if (_stricmp(GetInvasionMonsterName(monster.MonsterIndex), invasion->Name.c_str()) == 0)
+		{
+			chosen = &monster;
+			break;
+		}
+	}
+	if (!chosen || !EnsureBossPreview(chosen->MonsterIndex))
+		return false;
+	RenderBossPreview3D(x, y, width, height);
+	return true;
+}
+
+bool SEASON3B::CGMInvasionManager::RenderAgendaBoss(int monsterIndex, const char* name, float x, float y, float width, float height)
+{
+	if (monsterIndex < 0)
+	{
+		for (const auto& entry : InvasionInfo)
+		{
+			const auto& invasion = entry.second;
+			if (_stricmp(invasion.Name.c_str(), name) != 0 || invasion.total_monster.empty())
+				continue;
+			monsterIndex = invasion.total_monster.front().MonsterIndex;
+			for (const auto& monster : invasion.total_monster)
+			{
+				if (_stricmp(GetInvasionMonsterName(monster.MonsterIndex), name) == 0)
+				{
+					monsterIndex = monster.MonsterIndex;
+					break;
+				}
+			}
+			break;
+		}
+	}
+	if (monsterIndex < 0 || monsterIndex >= MAX_MONSTER || !EnsureBossPreview(monsterIndex))
+		return false;
+	m_LastAgendaPreview = GetTickCount();
+	RenderBossPreview3D(x, y, width, height);
+	return true;
 }

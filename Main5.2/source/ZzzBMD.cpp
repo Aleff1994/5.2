@@ -2,13 +2,25 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "MotionVisual.h"
+#include <type_traits>
 #include "ZzzOpenglUtil.h"
 #include "ZzzInfomation.h"
 #include "ZzzBMD.h"
 #include "CrowdMeshBudget.h"
 #include "NaturalSurfaceLight.h"
+#include "MeshLight4.h"
 #include "MeshSubmissionPolicy.h"
+#include "CrowdSubmissionTrial.h"
+#include "CrowdMeshSubmission.h"
+#include "LegacySkinningPalette.h"
+#include "SimdSkinningPalette.h"
+#include "DeferredNormalPalette.h"
+#include "CrowdDetailProfile.h"
 #include "IndexedMeshTopology.h"
+#include "IndexedVertexStream.h"
+#include "IndexedClientGather.h"
+#include "LegacyOpaqueSkinning.h"
 #include "ShadowFlatGroundPatch.h"
 #include "ZzzObject.h"
 #include "ZzzCharacter.h"
@@ -18,6 +30,8 @@
 #include "SMD.h"
 #include "zzzEffect.h"
 #include "MapManager.h"
+#include "ObjectWaterMaterial.h"
+#include "FountainWater.h"
 #include "./Utilities/Log/muConsoleDebug.h"
 //#include "FillPolygon.h"
 #include "GMBattleCastle.h"
@@ -32,6 +46,7 @@
 #include "ZzzScene.h"
 #include <algorithm>
 #include <map>
+#include <unordered_map>
 
 // Compatibilidade com macro max/min do Windows (tipos mistos)
 #undef max
@@ -142,9 +157,115 @@ vec3_t RenderArrayVertices[MAX_VERTICES * 3];
 vec4_t RenderArrayColors[MAX_VERTICES * 3];
 vec2_t RenderArrayTexCoords[MAX_VERTICES * 3];
 
+bool SetLegacyModelStateScope(bool active);
+namespace
+{
+    float* invasionPreviewMin = nullptr;
+    float* invasionPreviewMax = nullptr;
+}
+
+void SetInvasionPreviewBounds(float* minimum, float* maximum)
+{
+    invasionPreviewMin = minimum;
+    invasionPreviewMax = maximum;
+}
+
 namespace
 {
 	int g_LegacyMeshArrayBatchDepth = 0;
+    bool g_BodyIndexScopeActive = false;
+    bool g_MeshBatchCachesIndexBinding = false;
+    bool g_MeshIndicesKnownUnbound = false;
+    bool g_BodyContextKnown = false;
+    HGLRC g_BodyContext = NULL;
+    const void* g_BodyVertexPointer = nullptr;
+    const void* g_BodyUVPointer = nullptr;
+    const void* g_BodyColorPointer = nullptr;
+
+    void ResetBodyArrayPointers()
+    {
+        g_BodyVertexPointer = nullptr;
+        g_BodyUVPointer = nullptr;
+        g_BodyColorPointer = nullptr;
+    }
+
+    void SetBodyColorPointer(const void* colors)
+    {
+        if (!g_BodyIndexScopeActive || g_BodyColorPointer != colors)
+        {
+            glColorPointer(4, GL_FLOAT, 0, colors);
+            g_BodyColorPointer = colors;
+        }
+    }
+
+    void SetBodyArrayPointers(const void* vertices, const void* uv)
+    {
+        if (!g_BodyIndexScopeActive || g_BodyVertexPointer != vertices)
+        {
+            glVertexPointer(3, GL_FLOAT, 0, vertices);
+            g_BodyVertexPointer = vertices;
+        }
+        if (!g_BodyIndexScopeActive || g_BodyUVPointer != uv)
+        {
+            glTexCoordPointer(2, GL_FLOAT, 0, uv);
+            g_BodyUVPointer = uv;
+        }
+    }
+
+
+    HGLRC GetMeshBufferContext()
+    {
+        if (!g_BodyIndexScopeActive)
+            return wglGetCurrentContext();
+        if (!g_BodyContextKnown)
+        {
+            g_BodyContext = wglGetCurrentContext();
+            g_BodyContextKnown = true;
+        }
+        return g_BodyContext;
+    }
+
+    // RenderBody owns a contiguous sequence of legacy mesh calls. The outer
+    // character batch may include foreign draws, so never cache across bodies.
+    class ScopedBodyIndexBinding
+    {
+    public:
+        ScopedBodyIndexBinding() : previousActive(g_BodyIndexScopeActive),
+            previousModelStateScope(SetLegacyModelStateScope(true))
+        {
+            g_BodyIndexScopeActive = true;
+
+            g_BodyContextKnown = false;
+            ResetBodyArrayPointers();
+        }
+        ~ScopedBodyIndexBinding()
+        {
+            SetLegacyModelStateScope(previousModelStateScope);
+            g_BodyIndexScopeActive = previousActive;
+
+            g_BodyContextKnown = false;
+            ResetBodyArrayPointers();
+        }
+        ScopedBodyIndexBinding(const ScopedBodyIndexBinding&) = delete;
+        ScopedBodyIndexBinding& operator=(const ScopedBodyIndexBinding&) = delete;
+
+    private:
+        bool previousActive;
+        bool previousModelStateScope;
+    };
+
+    void UseLegacyClientIndices(bool afterGpuDraw = false)
+    {
+        if (!glBindBuffer)
+            return;
+        if (!afterGpuDraw && g_MeshBatchCachesIndexBinding && g_MeshIndicesKnownUnbound)
+        {
+            ++CrowdMeshBudget::Stats().skippedIndexUnbinds;
+            return;
+        }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        g_MeshIndicesKnownUnbound = g_MeshBatchCachesIndexBinding;
+    }
 	bool g_LegacyMeshBatchColorArrayEnabled = false;
 	bool g_KundunMeshPassProfileActive = false;
 	int g_KundunTextureCalls = 0;
@@ -188,11 +309,19 @@ namespace
  };
 
 	unsigned int g_ExpandedPositionGeneration = 1;
+    DeferredNormalPalette::Cache<MAX_BONES,MAX_MESH> g_DeferredNormals;
+    void EnsureDeferredNormals(BMD* model,int mesh){
+        if(!model || mesh<0 || mesh>=model->NumMeshs || !g_DeferredNormals.Pending(model,g_ExpandedPositionGeneration,mesh))return;
+        Mesh_t* m=&model->Meshs[mesh];
+        if(g_DeferredNormals.Compute(model,g_ExpandedPositionGeneration,mesh,m->Normals,m->NumNormals,NormalTransform[mesh],MAX_VERTICES))
+            CrowdMeshBudget::Stats().computedDeferredNormals+=m->NumNormals;
+    }
+
 }
 
 namespace
 {
-    bool BindBaseVertexStream(int count,const vec3_t* positions,const vec2_t* uv,const vec4_t* colors,bool lit,bool glowStream=false);
+    bool BindBaseVertexStream(int count,const vec3_t* positions,const vec2_t* uv,const vec4_t* colors,bool lit,bool glowStream=false,const int* vertexMap=NULL,const int* normalMap=NULL,int meshIndex=0,float alpha=1.f);
 
     // Streaming is limited to indexed, uniformly colored chrome passes.
     // GL owns buffer storage until the current context is destroyed.
@@ -212,7 +341,7 @@ namespace
         // Append chrome and base vertices to the same stream instead of allocating
         // a new store for every chrome pass. Keep each toggle independent.
         if(!mappedEnabled)return BindBaseVertexStream(count,positions,uv,NULL,false,true);
-        const HGLRC context = wglGetCurrentContext();
+        const HGLRC context = GetMeshBufferContext();
         if (!context) return false;
         if (owner != context)
         {
@@ -288,7 +417,7 @@ namespace
             "Renderer", "GpuGlowIndices", 1, ".\\config.ini") != 0;
         if (!enabled || !glGenBuffers || !glBindBuffer || !glBufferData ||
             !glGetBufferParameteriv || !glDeleteBuffers) return false;
-        HGLRC context = wglGetCurrentContext();
+        HGLRC context = GetMeshBufferContext();
         if (!context) return false;
         if (mesh->GlowIndexContext != context)
         {
@@ -301,7 +430,7 @@ namespace
             glGenBuffers(1, &mesh->GlowIndexBuffer);
             if (!mesh->GlowIndexBuffer) return false;
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->GlowIndexBuffer);
-            const GLint bytes = mesh->ExpandedVertexCount * sizeof(unsigned int);
+            const GLint bytes = mesh->ExpandedVertexCount * sizeof(*mesh->GlowIndices);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, mesh->GlowIndices, GL_STATIC_DRAW);
             GLint allocated = 0;
             glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &allocated);
@@ -317,9 +446,43 @@ namespace
         return true;
     }
 
+    enum class CrowdUploadMode { BufferSubData, MapRange, ClientArrays };
+
+    CrowdUploadMode GetCrowdUploadMode()
+    {
+        if (!CrowdMeshSubmission::Active()) return CrowdUploadMode::BufferSubData;
+        static DWORD lastPoll = 0;
+        static unsigned renderPass = 0;
+        static CrowdUploadMode mode = CrowdUploadMode::BufferSubData;
+        const unsigned current = CrowdMeshSubmission::RenderPass();
+        if (renderPass != current)
+        {
+            renderPass = current;
+            const DWORD now = GetTickCount();
+            if (!lastPoll || now - lastPoll >= 1000)
+            {
+                lastPoll = now;
+                const int selected = GetPrivateProfileIntA("Renderer", "CrowdVertexUpload", 0, ".\\config.ini");
+                const auto next = selected == 1 ? CrowdUploadMode::MapRange :
+                    selected == 2 ? CrowdUploadMode::ClientArrays : CrowdUploadMode::BufferSubData;
+                if (mode != next)
+                {
+                    mode = next;
+                    if (FILE* file = fopen("CrowdVertexUpload.log", "a"))
+                    {
+                        fprintf(file, "Time=%lu PID=%lu Mode=%d\n", now, GetCurrentProcessId(),
+                            static_cast<int>(mode));
+                        fclose(file);
+                    }
+                }
+            }
+        }
+        return mode;
+    }
+
     // Append animated mesh vertices to a driver-owned stream. Orphan on wrap,
     // so CPU writes never overwrite vertices referenced by earlier draws.
-    bool BindBaseVertexStream(int count,const vec3_t* positions,const vec2_t* uv,const vec4_t* colors,bool lit,bool glowStream)
+    bool BindBaseVertexStream(int count,const vec3_t* positions,const vec2_t* uv,const vec4_t* colors,bool lit,bool glowStream,const int* vertexMap,const int* normalMap,int meshIndex,float alpha)
     {
         static const bool enabled=GetPrivateProfileIntA("Renderer","GpuCrowdBase",1,".\\config.ini")!=0;
         if((!enabled && !glowStream) || count<=0 || count>MAX_VERTICES*3 || !glGenBuffers || !glBindBuffer ||
@@ -328,31 +491,82 @@ namespace
         static GLuint buffer=0;
         static int cursor=0;
         static bool failed=false;
-        const HGLRC context=wglGetCurrentContext();
-        if(!context)return false;
-        if(owner!=context){owner=context;buffer=0;cursor=0;failed=false;}
+        const CrowdUploadMode mode = GetCrowdUploadMode();
+        if (mode == CrowdUploadMode::ClientArrays) return false;
+        static bool mappedBroken = false;
+        const HGLRC context = GetMeshBufferContext();
+        if (!context) return false;
+        if(owner!=context){owner=context;buffer=0;cursor=0;failed=false;mappedBroken=false;}
         if(failed)return false;
         const int capacity=4*1024*1024;
         const int stride=(lit?9:5)*sizeof(float);
         const int bytes=count*stride;
         if(bytes>capacity)return false;
+        CrowdDetailProfile::Scope streamTiming(CrowdDetailProfile::VertexUpload);
         bool allocate=!buffer;
         if(!buffer){glGenBuffers(1,&buffer);if(!buffer){failed=true;return false;}}
         glBindBuffer(GL_ARRAY_BUFFER,buffer);
-        if(allocate || cursor>capacity-bytes){
-            glBufferData(GL_ARRAY_BUFFER,capacity,NULL,GL_STREAM_DRAW);
-            GLint allocated=0;glGetBufferParameteriv(GL_ARRAY_BUFFER,GL_BUFFER_SIZE,&allocated);
-            if(allocated!=capacity){glBindBuffer(GL_ARRAY_BUFFER,0);glDeleteBuffers(1,&buffer);buffer=0;failed=true;return false;}
-            cursor=0;
+        const auto allocateStore = [&]()
+        {
+            glBufferData(GL_ARRAY_BUFFER, capacity, NULL, GL_STREAM_DRAW);
+            GLint allocated = 0;
+            glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &allocated);
+            if (allocated != capacity)
+            {
+                glBindBuffer(GL_ARRAY_BUFFER, 0);
+                glDeleteBuffers(1, &buffer);
+                buffer = 0;
+                failed = true;
+                return false;
+            }
+            cursor = 0;
+            ++CrowdMeshBudget::Stats().streamResets;
+            return true;
+        };
+        if ((allocate || cursor > capacity - bytes) && !allocateStore()) return false;
+
+        const auto packVertices = [&](float* destination)
+        {
+            if (vertexMap)
+            {
+                IndexedVertexStream::Pack(destination, count, vertexMap, normalMap,
+                    VertexTransform[meshIndex], LightTransform[meshIndex], uv, lit, alpha);
+                return;
+            }
+            for (int n = 0; n < count; ++n)
+            {
+                float* v = destination + n * (lit ? 9 : 5);
+                v[0] = positions[n][0]; v[1] = positions[n][1]; v[2] = positions[n][2];
+                v[3] = uv[n][0]; v[4] = uv[n][1];
+                if (lit)
+                {
+                    v[5] = colors[n][0]; v[6] = colors[n][1]; v[7] = colors[n][2]; v[8] = colors[n][3];
+                }
+            }
+        };
+
+        bool uploaded = false;
+        if (mode == CrowdUploadMode::MapRange && !mappedBroken && glMapBufferRange && glUnmapBuffer)
+        {
+            // The cursor advances monotonically. Wrapping allocates fresh storage,
+            // so this range cannot overlap an earlier draw's queued GPU reads.
+            auto* mapped = static_cast<float*>(glMapBufferRange(GL_ARRAY_BUFFER, cursor, bytes,
+                GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+            if (mapped)
+            {
+                packVertices(mapped);
+                uploaded = glUnmapBuffer(GL_ARRAY_BUFFER) == GL_TRUE;
+                if (!uploaded && !allocateStore()) return false;
+            }
+            if (!uploaded) mappedBroken = true;
         }
-        static float staging[MAX_VERTICES*3*9];
-        for(int n=0;n<count;++n){
-            float* v=staging+n*(lit?9:5);
-            v[0]=positions[n][0];v[1]=positions[n][1];v[2]=positions[n][2];
-            v[3]=uv[n][0];v[4]=uv[n][1];
-            if(lit){v[5]=colors[n][0];v[6]=colors[n][1];v[7]=colors[n][2];v[8]=colors[n][3];}
+        if (!uploaded)
+        {
+            static float staging[MAX_VERTICES * 3 * 9];
+            packVertices(staging);
+            glBufferSubData(GL_ARRAY_BUFFER, cursor, bytes, staging);
         }
-        glBufferSubData(GL_ARRAY_BUFFER,cursor,bytes,staging);
+        CrowdMeshBudget::Stats().streamBytes += bytes;
         glVertexPointer(3,GL_FLOAT,stride,reinterpret_cast<const void*>(static_cast<size_t>(cursor)));
         glTexCoordPointer(2,GL_FLOAT,stride,reinterpret_cast<const void*>(static_cast<size_t>(cursor+3*sizeof(float))));
         if(lit)glColorPointer(4,GL_FLOAT,stride,reinterpret_cast<const void*>(static_cast<size_t>(cursor+5*sizeof(float))));
@@ -365,11 +579,78 @@ namespace
     {
         static const bool enabled=GetPrivateProfileIntA("Renderer","CrowdSmallMeshClientArrays",1,".\\config.ini")!=0;
         static const bool intel=[](){const char* vendor=reinterpret_cast<const char*>(glGetString(GL_VENDOR));return vendor && strstr(vendor,"Intel")!=NULL;}();
-        return MeshSubmissionPolicy::PreferClientArrays(intel,vertices,indices,enabled);
+        const int trialMode=CrowdSubmissionTrial::Get().Mode();
+        if(enabled && intel && trialMode>=0 && trialMode<=2){
+            const int limit=trialMode==0?512:(trialMode==1?1024:2048);
+            return vertices>0 && vertices<=limit && indices>0 && indices<=limit*3;
+        }
+
+        // Intel unified-memory drivers can prefer client arrays for larger
+        // animated meshes. Bounded live override permits a same-scene A/B test;
+        // zero retains the existing measured automatic policy.
+        static DWORD lastCheck=0;
+        static int overrideLimit=0;
+        const DWORD now=GetTickCount();
+        if(!lastCheck || now-lastCheck>=1000){
+            lastCheck=now;
+            const int value=GetPrivateProfileIntA("Renderer","MeshClientArrayLimit",0,".\\config.ini");
+            const int next=(value>=128 && value<=8192)?value:0;
+            if(next!=overrideLimit){
+                overrideLimit=next;
+                FILE* log=fopen("MeshSubmission.log","a");
+                if(log){fprintf(log,"Time=%lu PID=%lu Intel=%d ClientArrayLimit=%d AutoPolicy=%d\n",now,GetCurrentProcessId(),intel?1:0,overrideLimit,overrideLimit==0?1:0);fclose(log);}
+            }
+        }
+        const auto* crowd = CrowdMeshBudget::Current();
+        const bool useCrowdLimit = crowd && crowd->textureOnly;
+        static const int monsterLimit = GetPrivateProfileIntA(
+            "Renderer", "MonsterMeshClientArrayLimit", 0, ".\\config.ini");
+        if (useCrowdLimit && crowd->monster && monsterLimit >= 128 && monsterLimit <= 8192)
+        {
+            return MeshSubmissionPolicy::PreferClientArraysLimit(
+                true, vertices, indices, enabled, monsterLimit);
+        }
+
+        if (overrideLimit > 0)
+        {
+            // Allow a live comparison on other GPUs during the crowd pass.
+            // The automatic policy still uses the measured Intel limits.
+            return MeshSubmissionPolicy::PreferClientArraysLimit(
+                intel || useCrowdLimit || CrowdMeshSubmission::Active(), vertices, indices, enabled, overrideLimit);
+        }
+
+        return MeshSubmissionPolicy::PreferClientArrays(intel, vertices, indices, enabled, useCrowdLimit);
     }
 
-    struct BaseTopologyCache { bool built=false; bool useful=false; IndexedMeshTopology::Topology topology; GLuint indexBuffer=0; HGLRC context=NULL; bool gpuFailed=false; };
-    std::map<Mesh_t*,BaseTopologyCache> g_BaseTopology;
+    // Reindex only a one-to-one corner table. UV or normal seams still use
+    // the original gather path, and the triangle sequence stays identical.
+    template<class Index, class VertexOf>
+    bool ReindexForDirectPositions(std::vector<int>& corners, std::vector<Index>& indices, VertexOf vertexOf)
+    {
+        bool alreadyOrdered = true;
+        for (size_t slot = 0; slot < corners.size(); ++slot)
+            alreadyOrdered &= vertexOf(corners[slot]) == static_cast<int>(slot);
+        if (alreadyOrdered)
+            return true;
+
+        std::vector<int> ordered(corners.size(), -1);
+        for (const int corner : corners)
+        {
+            const int vertex = vertexOf(corner);
+            if (vertex < 0 || static_cast<size_t>(vertex) >= ordered.size() || ordered[vertex] != -1)
+                return false;
+            ordered[vertex] = corner;
+        }
+        for (Index& index : indices)
+            index = static_cast<Index>(vertexOf(corners[index]));
+        corners.swap(ordered);
+        return true;
+    }
+
+    struct BaseTopologyCache { bool built=false; bool useful=false; bool positionsInOrder=true; IndexedMeshTopology::Topology topology; std::vector<GLushort> compactIndices; std::vector<float> baseUV; std::vector<int> vertexMap,normalMap; GLuint indexBuffer=0; HGLRC context=NULL; bool gpuFailed=false; LegacyOpaqueSkinning::Mesh opaqueGpu; };
+    std::unordered_map<Mesh_t*, BaseTopologyCache> g_BaseTopology;
+    LegacyOpaqueSkinning::Pose g_OpaqueGpuPose;
+    float g_OpaqueGpuBones[MAX_BONES][3][4];
     BaseTopologyCache* PrepareIndexedBase(Mesh_t* mesh)
     {
         BaseTopologyCache& cache=g_BaseTopology[mesh];
@@ -377,6 +658,23 @@ namespace
             cache.built=true;
             cache.useful=IndexedMeshTopology::Build(mesh->Triangles,mesh->NumTriangles,
                 mesh->NumVertices,mesh->NumNormals,mesh->NumTexCoords,cache.topology);
+            if(cache.useful && mesh->ExpandedTexCoords){
+                cache.positionsInOrder = ReindexForDirectPositions(cache.topology.corners, cache.topology.indices,
+                    [mesh](int corner) { return mesh->ExpandedVertexIndices[corner]; });
+                // The largest possible index is the last entry of the corner table.
+                if (cache.topology.corners.size() <= 65536u)
+                    cache.compactIndices.assign(cache.topology.indices.begin(), cache.topology.indices.end());
+                cache.baseUV.reserve(cache.topology.corners.size()*2);
+                for(size_t n=0;n<cache.topology.corners.size();++n){
+                    const int corner=cache.topology.corners[n];
+                    const int vertex = mesh->ExpandedVertexIndices[corner];
+
+                    cache.vertexMap.push_back(vertex);
+                    cache.normalMap.push_back(mesh->ExpandedNormalIndices[corner]);
+                    cache.baseUV.push_back(mesh->ExpandedTexCoords[corner][0]);
+                    cache.baseUV.push_back(mesh->ExpandedTexCoords[corner][1]);
+                }
+            }else cache.useful=false;
         }
         return cache.useful?&cache:NULL;
     }
@@ -388,15 +686,20 @@ namespace
         static const bool enabled=GetPrivateProfileIntA("Renderer","GpuCrowdIndices",1,".\\config.ini")!=0;
         if(!enabled || cache.topology.indices.empty() || !glGenBuffers || !glBindBuffer ||
            !glBufferData || !glGetBufferParameteriv || !glDeleteBuffers)return false;
-        const HGLRC context=wglGetCurrentContext();if(!context)return false;
+        const HGLRC context = GetMeshBufferContext();
+        if (!context) return false;
         if(cache.context!=context){cache.context=context;cache.indexBuffer=0;cache.gpuFailed=false;}
         if(cache.gpuFailed)return false;
         if(!cache.indexBuffer){
             glGenBuffers(1,&cache.indexBuffer);
             if(!cache.indexBuffer){cache.gpuFailed=true;return false;}
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,cache.indexBuffer);
-            const GLint bytes=static_cast<GLint>(cache.topology.indices.size()*sizeof(unsigned int));
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER,bytes,cache.topology.indices.data(),GL_STATIC_DRAW);
+            const bool compact = !cache.compactIndices.empty();
+            const GLint bytes = static_cast<GLint>(cache.topology.indices.size() *
+                (compact ? sizeof(GLushort) : sizeof(unsigned int)));
+            const void* indices = compact ? static_cast<const void*>(cache.compactIndices.data()) :
+                static_cast<const void*>(cache.topology.indices.data());
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, indices, GL_STATIC_DRAW);
             GLint actual=0;glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER,GL_BUFFER_SIZE,&actual);
             if(actual!=bytes){
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);glDeleteBuffers(1,&cache.indexBuffer);
@@ -421,29 +724,33 @@ namespace
             }
         }
         std::map<std::pair<int, int>, unsigned int> unique;
-        std::vector<unsigned int> indices(mesh->ExpandedVertexCount);
+        static_assert(MAX_VERTICES * 3 <= 65536, "Glow indices must fit in 16 bits");
+        std::vector<unsigned short> indices(mesh->ExpandedVertexCount);
         std::vector<int> corners;
         corners.reserve(mesh->ExpandedVertexCount);
         for (int corner = 0; corner < mesh->ExpandedVertexCount; ++corner)
         {
             const int vertex = mesh->ExpandedVertexIndices[corner];
             const int normal = mesh->ExpandedNormalIndices[corner];
-            if (vertex < 0 || vertex >= mesh->NumVertices || normal < 0 || normal >= mesh->NumNormals)
+            if (vertex < 0 || vertex >= mesh->NumVertices || vertex > 0x7fff || normal < 0 || normal >= mesh->NumNormals || normal > 0xffff)
             {
                 mesh->GlowVertexCount = -1;
                 return false;
             }
             const std::pair<int, int> key(vertex, normal);
             auto inserted = unique.emplace(key, static_cast<unsigned int>(corners.size()));
-            if (inserted.second) corners.push_back(corner);
-            indices[corner] = inserted.first->second;
+            if (inserted.second)
+                corners.push_back((vertex << 16) | normal);
+            indices[corner] = static_cast<unsigned short>(inserted.first->second);
         }
         if (corners.size() == indices.size())
         {
             mesh->GlowVertexCount = -1;
             return false;
         }
-        mesh->GlowIndices = new unsigned int[indices.size()];
+        mesh->GlowPositionsInOrder = ReindexForDirectPositions(corners, indices,
+            [](int corner) { return static_cast<int>(static_cast<unsigned>(corner) >> 16); });
+        mesh->GlowIndices = new unsigned short[indices.size()];
         mesh->GlowSourceCorners = new int[corners.size()];
         std::copy(indices.begin(), indices.end(), mesh->GlowIndices);
         std::copy(corners.begin(), corners.end(), mesh->GlowSourceCorners);
@@ -520,6 +827,10 @@ void BeginLegacyMeshArrayBatch()
 {
 	if (g_LegacyMeshArrayBatchDepth++ == 0)
 	{
+		// Legacy draws keep the same vertex array throughout this batch.
+		// Each GPU-indexed draw restores the CPU-index binding before returning.
+		g_MeshBatchCachesIndexBinding = g_RenderBackend.GetActiveType() == RENDER_BACKEND_TYPE_LEGACY;
+		g_MeshIndicesKnownUnbound = false;
 		glEnableClientState(GL_VERTEX_ARRAY);
 		glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 		glDisableClientState(GL_COLOR_ARRAY);
@@ -536,6 +847,8 @@ void EndLegacyMeshArrayBatch()
 	}
 	if (--g_LegacyMeshArrayBatchDepth == 0)
 	{
+		g_MeshBatchCachesIndexBinding = false;
+		g_MeshIndicesKnownUnbound = false;
 		if (g_LegacyMeshBatchColorArrayEnabled)
 		{
 			glDisableClientState(GL_COLOR_ARRAY);
@@ -569,8 +882,104 @@ float ParentMatrix[3][4];
 static vec3_t LightVector = { 0.f, -0.1f, -0.8f };
 static vec3_t LightVector2 = { 0.f, -0.5f, -0.8f };
 
+namespace
+{
+	void GetFixedBoneRotation(const vec4_t quaternion, int bone, float matrix[3][4])
+	{
+		struct Entry
+		{
+			vec4_t quaternion;
+			float matrix[3][4];
+			bool valid;
+		};
+		static Entry cache[16] = {};
+		Entry& entry = cache[bone % (sizeof(cache) / sizeof(cache[0]))];
+		if (!entry.valid || memcmp(entry.quaternion, quaternion, sizeof(entry.quaternion)) != 0)
+		{
+			QuaternionMatrix(quaternion, entry.matrix);
+			QuaternionCopy(quaternion, entry.quaternion);
+			entry.valid = true;
+		}
+		memcpy(matrix, entry.matrix, sizeof(entry.matrix));
+	}
+
+	// Compute the four columns together, keeping the scalar operation order.
+	void ConcatBoneTransforms(const float parent[3][4], const float local[3][4], float result[3][4])
+	{
+		const __m128 x = _mm_loadu_ps(local[0]);
+		const __m128 y = _mm_loadu_ps(local[1]);
+		const __m128 z = _mm_loadu_ps(local[2]);
+		for (int row = 0; row < 3; ++row)
+		{
+			const auto& p = parent[row];
+			const __m128 xy = _mm_add_ps(_mm_mul_ps(_mm_set1_ps(p[0]), x),
+				_mm_mul_ps(_mm_set1_ps(p[1]), y));
+			const __m128 rotation = _mm_add_ps(xy, _mm_mul_ps(_mm_set1_ps(p[2]), z));
+			const __m128 translation = _mm_set_ps(p[3], 0.f, 0.f, 0.f);
+			_mm_storeu_ps(result[row], _mm_add_ps(rotation, translation));
+		}
+	}
+
+    struct CrowdBonePose
+    {
+        const BMD* model;
+        unsigned pass;
+        int priorAction, action, priorFrame, frame;
+        float fraction, bodyHeight;
+        vec3_t angle;
+        float headX, headY;
+        float matrices[MAX_BONES][3][4];
+        vec4_t rotations[MAX_BONES];
+        float parent[3][4];
+        bool saved;
+    };
+
+    struct CrowdBonePoseCache
+    {
+        CrowdBonePose slots[32] = {};
+        unsigned pass = 0, hits = 0, stores = 0, misses = 0;
+        DWORD lastPoll = 0;
+        bool enabled = true, log = false;
+
+        bool BeginPass(unsigned current)
+        {
+            if (pass == current) return enabled;
+            pass = current;
+            const DWORD now = GetTickCount();
+            if (lastPoll && now - lastPoll < 1000) return enabled;
+            lastPoll = now;
+            enabled = GetPrivateProfileIntA("Renderer", "CrowdPoseCache", 1, ".\\config.ini") != 0;
+            log = GetPrivateProfileIntA("Renderer", "CrowdPoseCacheLog", 0, ".\\config.ini") != 0;
+            if (log && (hits || stores || misses))
+            {
+                FILE* file = fopen("CrowdPoseCache.log", "a");
+                if (file)
+                {
+                    fprintf(file, "Time=%lu PID=%lu Hits=%u Stores=%u Misses=%u\n",
+                        now, GetCurrentProcessId(), hits, stores, misses);
+                    fclose(file);
+                }
+            }
+            hits = stores = misses = 0;
+            return enabled;
+        }
+
+        CrowdBonePose& Slot(const BMD* model, int action, int frame, float fraction)
+        {
+            unsigned phase;
+            memcpy(&phase, &fraction, sizeof(phase));
+            const unsigned address = static_cast<unsigned>(reinterpret_cast<uintptr_t>(model) >> 4);
+            return slots[(address ^ (phase >> 14) ^ (phase >> 21) ^
+                static_cast<unsigned>(frame * 13 + action * 7)) % 32];
+        }
+    };
+
+    CrowdBonePoseCache g_CrowdBonePoseCache;
+}
+
 void BMD::Animation(float(*BoneMatrix)[3][4], float AnimationFrame, float PriorFrame, unsigned short PriorAction, vec3_t Angle, vec3_t HeadAngle, bool Parent, bool Translate)
 {
+    CrowdDetailProfile::Scope crowdStage(CrowdDetailProfile::BoneAnimation);
  CharacterStageTimer stageTimer(g_ProfileBoneMs, g_ProfileBoneCalls);
 	if (NumActions <= 0)
 		return;
@@ -585,6 +994,8 @@ void BMD::Animation(float(*BoneMatrix)[3][4], float AnimationFrame, float PriorF
 	CurrentAnimation = AnimationFrame;
 	CurrentAnimationFrame = (int)AnimationFrame;
 	float s1 = (CurrentAnimation - CurrentAnimationFrame);
+	if (PriorAction != CurrentAction && s1 > 0.f && s1 < 1.f)
+		s1 = MotionVisual::Transition(s1);
 	float s2 = 1.f - s1;
 
 	int PriorAnimationFrame = (int)PriorFrame;
@@ -600,6 +1011,60 @@ void BMD::Animation(float(*BoneMatrix)[3][4], float AnimationFrame, float PriorF
 			CurrentAnimationFrame = 0;
 	}
 
+	// Zero head offsets can use the same precomputed rotations as the other bones.
+	const bool hasHeadRotation = HeadAngle[0] != 0.f || HeadAngle[1] != 0.f;
+	const bool sameFrame = PriorAction == CurrentAction && PriorAnimationFrame == CurrentAnimationFrame;
+	bool parentReady = Parent;
+    // Reuse only bit-identical, model-local poses from this render pass.
+    // Parent-linked and world-translated animations still evaluate normally.
+    CrowdBonePose* pendingPose = nullptr;
+    if (!Parent && !Translate && NumBones > 0 && NumBones <= MAX_BONES &&
+        CrowdMeshSubmission::Active() && g_CrowdBonePoseCache.BeginPass(CrowdMeshSubmission::RenderPass()))
+    {
+        auto& cache = g_CrowdBonePoseCache;
+        auto& pose = cache.Slot(this, CurrentAction, CurrentAnimationFrame, s1);
+        const bool samePose = pose.pass == cache.pass && pose.model == this &&
+            pose.priorAction == PriorAction && pose.action == CurrentAction &&
+            pose.priorFrame == PriorAnimationFrame && pose.frame == CurrentAnimationFrame &&
+            memcmp(&pose.fraction, &s1, sizeof(s1)) == 0 &&
+            memcmp(&pose.bodyHeight, &BodyHeight, sizeof(BodyHeight)) == 0 &&
+            memcmp(pose.angle, Angle, sizeof(pose.angle)) == 0 &&
+            memcmp(&pose.headX, &HeadAngle[0], sizeof(float)) == 0 &&
+            memcmp(&pose.headY, &HeadAngle[1], sizeof(float)) == 0;
+        if (samePose && pose.saved)
+        {
+            for (int i = 0; i < NumBones; ++i)
+            {
+                if (Bones[i].Dummy) continue;
+                memcpy(BoneMatrix[i], pose.matrices[i], sizeof(pose.matrices[i]));
+                QuaternionCopy(pose.rotations[i], BoneQuaternion[i]);
+            }
+            memcpy(ParentMatrix, pose.parent, sizeof(ParentMatrix));
+            ++cache.hits;
+            return;
+        }
+        if (samePose)
+        {
+            pendingPose = &pose;
+        }
+        else
+        {
+            pose.pass = cache.pass;
+            pose.model = this;
+            pose.priorAction = PriorAction;
+            pose.action = CurrentAction;
+            pose.priorFrame = PriorAnimationFrame;
+            pose.frame = CurrentAnimationFrame;
+            pose.fraction = s1;
+            pose.bodyHeight = BodyHeight;
+            VectorCopy(Angle, pose.angle);
+            pose.headX = HeadAngle[0];
+            pose.headY = HeadAngle[1];
+            pose.saved = false;
+        }
+        ++cache.misses;
+    }
+
 	// bones
 	for (int i = 0; i < NumBones; i++)
 	{
@@ -610,39 +1075,47 @@ void BMD::Animation(float(*BoneMatrix)[3][4], float AnimationFrame, float PriorF
 		}
 		BoneMatrix_t* bm1 = &b->BoneMatrixes[PriorAction];
 		BoneMatrix_t* bm2 = &b->BoneMatrixes[CurrentAction];
-		vec4_t q1, q2;
-
-		if (i == BoneHead)
-		{
-			vec3_t Angle1, Angle2;
-			VectorCopy(bm1->Rotation[PriorAnimationFrame], Angle1);
-			VectorCopy(bm2->Rotation[CurrentAnimationFrame], Angle2);
-
-			float HeadAngleX = HeadAngle[0] / (180.f / Q_PI);
-			float HeadAngleY = HeadAngle[1] / (180.f / Q_PI);
-			Angle1[0] -= HeadAngleX;
-			Angle2[0] -= HeadAngleX;
-			Angle1[2] -= HeadAngleY;
-			Angle2[2] -= HeadAngleY;
-			AngleQuaternion(Angle1, q1);
-			AngleQuaternion(Angle2, q2);
-		}
-		else
-		{
-			QuaternionCopy(bm1->Quaternion[PriorAnimationFrame], q1);
-			QuaternionCopy(bm2->Quaternion[CurrentAnimationFrame], q2);
-		}
-		if (!QuaternionCompare(q1, q2))
-		{
-			QuaternionSlerp(q1, q2, s1, BoneQuaternion[i]);
-		}
-		else
-		{
-			QuaternionCopy(q1, BoneQuaternion[i]);
-		}
-
 		float Matrix[3][4];
-		QuaternionMatrix(BoneQuaternion[i], Matrix);
+		if (sameFrame && (i != BoneHead || !hasHeadRotation))
+		{
+			QuaternionCopy(bm1->Quaternion[PriorAnimationFrame], BoneQuaternion[i]);
+			GetFixedBoneRotation(BoneQuaternion[i], i, Matrix);
+		}
+		else
+		{
+			vec4_t q1, q2;
+			if (i == BoneHead && hasHeadRotation)
+			{
+				vec3_t Angle1, Angle2;
+				VectorCopy(bm1->Rotation[PriorAnimationFrame], Angle1);
+				VectorCopy(bm2->Rotation[CurrentAnimationFrame], Angle2);
+
+				float HeadAngleX = HeadAngle[0] / (180.f / Q_PI);
+				float HeadAngleY = HeadAngle[1] / (180.f / Q_PI);
+				Angle1[0] -= HeadAngleX;
+				Angle2[0] -= HeadAngleX;
+				Angle1[2] -= HeadAngleY;
+				Angle2[2] -= HeadAngleY;
+				AngleQuaternion(Angle1, q1);
+				AngleQuaternion(Angle2, q2);
+			}
+			else
+			{
+				QuaternionCopy(bm1->Quaternion[PriorAnimationFrame], q1);
+				QuaternionCopy(bm2->Quaternion[CurrentAnimationFrame], q2);
+			}
+			if ((bm1 != bm2 || PriorAnimationFrame != CurrentAnimationFrame) && !QuaternionCompare(q1, q2))
+			{
+				if (!MotionVisual::SmallRotation(q1, q2, s1, BoneQuaternion[i]))
+				    QuaternionSlerp(q1, q2, s1, BoneQuaternion[i]);
+			}
+			else
+			{
+				QuaternionCopy(q1, BoneQuaternion[i]);
+			}
+
+			QuaternionMatrix(BoneQuaternion[i], Matrix);
+		}
 		float* Position1 = bm1->Position[PriorAnimationFrame];
 		float* Position2 = bm2->Position[CurrentAnimationFrame];
 
@@ -661,9 +1134,10 @@ void BMD::Animation(float(*BoneMatrix)[3][4], float AnimationFrame, float PriorF
 
 		if (b->Parent == -1)
 		{
-			if (!Parent)
+			if (!parentReady)
 			{
 				AngleMatrix(BodyAngle, ParentMatrix);
+				parentReady = true;
 
 				if (Translate)
 				{
@@ -680,13 +1154,25 @@ void BMD::Animation(float(*BoneMatrix)[3][4], float AnimationFrame, float PriorF
 					ParentMatrix[2][3] = BodyOrigin[2];
 				}
 			}
-			R_ConcatTransforms(ParentMatrix, Matrix, BoneMatrix[i]);
+			ConcatBoneTransforms(ParentMatrix, Matrix, BoneMatrix[i]);
 		}
 		else
 		{
-			R_ConcatTransforms(BoneMatrix[b->Parent], Matrix, BoneMatrix[i]);
+			ConcatBoneTransforms(BoneMatrix[b->Parent], Matrix, BoneMatrix[i]);
 		}
 	}
+    if (pendingPose && parentReady)
+    {
+        for (int i = 0; i < NumBones; ++i)
+        {
+            if (Bones[i].Dummy) continue;
+            memcpy(pendingPose->matrices[i], BoneMatrix[i], sizeof(pendingPose->matrices[i]));
+            QuaternionCopy(BoneQuaternion[i], pendingPose->rotations[i]);
+        }
+        memcpy(pendingPose->parent, ParentMatrix, sizeof(ParentMatrix));
+        pendingPose->saved = true;
+        ++g_CrowdBonePoseCache.stores;
+    }
 }
 
 bool BMD::PlayAnimation(float* AnimationFrame, float* PriorAnimationFrame, unsigned short* PriorAction, float Speed, vec3_t Origin, vec3_t Angle)
@@ -762,6 +1248,7 @@ bool BMD::PlayAnimation(float* AnimationFrame, float* PriorAnimationFrame, unsig
 
 void BMD::Transform(float(*BoneMatrix)[3][4], vec3_t BoundingBoxMin, vec3_t BoundingBoxMax, OBB_t* OBB, bool Translate, float _Scale)
 {
+    CrowdDetailProfile::Scope crowdStage(CrowdDetailProfile::VertexTransform);
  CharacterStageTimer stageTimer(g_ProfileSkinMs, g_ProfileSkinCalls);
 	// VertexTransform is a shared legacy scratch buffer. A new transform means
 	// every per-mesh expanded-position cache belongs to the previous pose.
@@ -769,6 +1256,7 @@ void BMD::Transform(float(*BoneMatrix)[3][4], vec3_t BoundingBoxMin, vec3_t Boun
 		g_ExpandedPositionGeneration = 1;
 
 	vec3_t LightPosition;
+	bool useNaturalLight = false;
 
 	if (LightEnable)
 	{
@@ -791,6 +1279,8 @@ void BMD::Transform(float(*BoneMatrix)[3][4], vec3_t BoundingBoxMin, vec3_t Boun
 
 		AngleMatrix(ShadowAngle, Matrix);
 		VectorIRotate(Position, Matrix, LightPosition);
+		static const bool naturalLight = GetPrivateProfileIntA("Renderer", "NaturalLighting", 1, ".\\config.ini") != 0;
+		useNaturalLight = naturalLight && SceneFlag == MAIN_SCENE && !g_BmdSnowSuppressUI;
 	}
 	vec3_t BoundingMin;
 	vec3_t BoundingMax;
@@ -805,9 +1295,40 @@ void BMD::Transform(float(*BoneMatrix)[3][4], vec3_t BoundingBoxMin, vec3_t Boun
 		Vector(999999.f, 999999.f, 999999.f, BoundingMin);
 		Vector(-999999.f, -999999.f, -999999.f, BoundingMax);
 	}
+    static const bool paletteEnabled=GetPrivateProfileIntA("Renderer","PrecomputedSkinning",1,".\\config.ini")!=0;
+    const bool fastSkinning=paletteEnabled && EditFlag!=2;
+    float paletteInputScale=0.f;
+#ifdef PBG_ADD_NEWCHAR_MONK_ITEM
+    paletteInputScale=_Scale;
+#endif
+    LegacySkinningSIMD::Palette<MAX_BONES> palette(BoneMatrix,NumBones,BoneScale,BodyScale,paletteInputScale,Translate,BodyOrigin);
+    if (fastSkinning && palette.Valid() && LightEnable && CrowdMeshSubmission::Active() &&
+        LegacyOpaqueSkinning::Enabled())
+    {
+        // Animation scratch storage may be overwritten before this part is drawn.
+        memcpy(g_OpaqueGpuBones, BoneMatrix, NumBones * sizeof(g_OpaqueGpuBones[0]));
+        auto& gpu = g_OpaqueGpuPose;
+        gpu.model = this;
+        gpu.generation = g_ExpandedPositionGeneration;
+        gpu.bones = g_OpaqueGpuBones;
+        gpu.boneCount = NumBones;
+        gpu.translationScale = Translate ? BodyScale : 1.f;
+        const float inputScale = BoneScale == 1.f && paletteInputScale != 0.f ? paletteInputScale : 1.f;
+        gpu.rotationScale = BoneScale * inputScale * gpu.translationScale;
+        for (int axis = 0; axis < 3; ++axis) gpu.origin[axis] = Translate ? BodyOrigin[axis] : 0.f;
+    }
+    static const bool deferNormalEnabled=GetPrivateProfileIntA("Renderer","DeferredUnlitNormals",1,".\\config.ini")!=0;
+    const auto budget=CrowdMeshBudget::Current();
+    const bool deferNormals=g_DeferredNormals.Begin(this,g_ExpandedPositionGeneration,BoneMatrix,NumBones,NumMeshs,
+        deferNormalEnabled && SceneFlag==MAIN_SCENE && EditFlag!=2 && !LightEnable && budget && budget->textureOnly);
+
 	for (int i = 0; i < NumMeshs; i++)
 	{
 		Mesh_t* m = &Meshs[i];
+        const bool transformed=fastSkinning && palette.Transform(m->Vertices,m->NumVertices,VertexTransform[i],MAX_VERTICES);
+        if(transformed)CrowdMeshBudget::Stats().paletteVertices+=m->NumVertices;
+        else CrowdMeshBudget::Stats().legacyVertices+=m->NumVertices;
+        if(!transformed)
 		for (int j = 0; j < m->NumVertices; j++)
 		{
 			Vertex_t* v = &m->Vertices[j];
@@ -853,20 +1374,27 @@ void BMD::Transform(float(*BoneMatrix)[3][4], vec3_t BoundingBoxMin, vec3_t Boun
 				VectorAdd(vp, BodyOrigin, vp);
 		}
 
-		for (int j = 0; j < m->NumNormals; j++)
+        if(deferNormals){CrowdMeshBudget::Stats().deferredNormals+=m->NumNormals;continue;}
+        // Keep editing, unlit and tiny meshes on the old path.
+        const int litStart = fastSkinning && LightEnable && m->NumNormals >= 16
+            ? MeshLight4::Transform(m->Normals, m->NumNormals, BoneMatrix,
+                NormalTransform[i], IntensityTransform[i], LightPosition, useNaturalLight)
+            : 0;
+        for (int j = litStart; j < m->NumNormals; ++j)
 		{
 			Normal_t* sn = &m->Normals[j];
 			float* tn = NormalTransform[i][j];
-			VectorRotate(sn->Normal, BoneMatrix[sn->Node], tn);
+            if(fastSkinning)LegacySkinning::Rotate(sn->Normal,BoneMatrix[sn->Node],tn);
+            else VectorRotate(sn->Normal,BoneMatrix[sn->Node],tn);
 			if (LightEnable)
 			{
 				float Luminosity;
-				Luminosity = DotProduct(tn, LightPosition) * 0.8f + 0.4f;
+				const float directional = DotProduct(tn, LightPosition);
+				Luminosity = directional * 0.8f + 0.4f;
 
 				if (Luminosity < 0.2f) Luminosity = 0.2f;
-				static const bool naturalLight=GetPrivateProfileIntA("Renderer","NaturalLighting",1,".\\config.ini")!=0;
-                if(naturalLight && SceneFlag==MAIN_SCENE && !g_BmdSnowSuppressUI)
-                    Luminosity=NaturalSurfaceLight::Blend(Luminosity,DotProduct(tn,LightPosition),tn[2]);
+				if (useNaturalLight)
+					Luminosity = NaturalSurfaceLight::Blend(Luminosity, directional, tn[2]);
                 IntensityTransform[i][j] = Luminosity;
 			}
 		}
@@ -1304,6 +1832,7 @@ bool BMD::CollisionDetectLineToMesh(vec3_t Position, vec3_t Target, bool Collisi
 
 void BMD::CreateLightMapSurface(Light_t* lp, Mesh_t* m, int i, int j, int MapWidth, int MapHeight, int MapWidthMax, int MapHeightMax, vec3_t BoundingMin, vec3_t BoundingMax, int Axis)
 {
+    EnsureDeferredNormals(this,i);
 	int k, l;
 	Triangle_t* tp = &m->Triangles[j];
 	float* np = NormalTransform[i][tp->NormalIndex[0]];
@@ -1644,6 +2173,7 @@ void BMD::RenderMeshEffect(int i, int iType, int iSubType, vec3_t Angle, VOID* o
 
 void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float BlendMeshLight, float BlendMeshTexCoordU, float BlendMeshTexCoordV, int MeshTexture)
 {
+    CrowdDetailProfile::Scope crowdStage(CrowdDetailProfile::MeshRender);
 	if (i >= 0 && i < NumMeshs)
 	{
 		Mesh_t* m = &Meshs[i];
@@ -1652,6 +2182,15 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 		{
 			int Texture = IndexTexture[m->Texture];
             if(Texture!=BITMAP_HIDE && CrowdMeshBudget::Skip(this,i,RenderFlag,Alpha,m->NumTriangles))return;
+            // Resolve deferred normals only on paths that actually read them.
+            float snowCover = -1.f;
+            const auto getSnowCover = [&]() {
+                if (snowCover < 0.f)
+                    snowCover = BmdSnowCoverAt(BodyOrigin);
+                return snowCover;
+            };
+
+
 
 			if (RenderFlag != RENDER_TEXTURE && (Texture == BITMAP_SKIN
 				|| Texture == BITMAP_HQSKIN
@@ -1727,6 +2266,9 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 					}
 
 					BITMAP_t* pBitmap = Bitmaps.GetTexture(Texture);
+                    if(SceneFlag==MAIN_SCENE && (RenderFlag & RENDER_TEXTURE) && !(RenderFlag & (RENDER_CHROME|RENDER_CHROME2|RENDER_DARK)) &&
+                        FountainWater::Render(*this,i,Texture,Alpha,WorldTime*.001f,CameraPosition,pBitmap?pBitmap->FileName:nullptr))return;
+                    ObjectWaterMaterial::Scope objectWater(SceneFlag==MAIN_SCENE && (RenderFlag & RENDER_TEXTURE) && !(RenderFlag & (RENDER_CHROME|RENDER_CHROME2|RENDER_DARK)),pBitmap?pBitmap->FileName:nullptr,WorldTime*.001f,CameraPosition);
 
 					bool EnableWave = false;
 					int streamMesh = StreamMesh;
@@ -1791,6 +2333,7 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 						if ((m->m_csTScript && m->m_csTScript->getNoneBlendMesh()) || m->NoneBlendMesh)
 							return;
 
+						EnsureDeferredNormals(this, i);
 						renderFlags = RENDER_CHROME;
 						if (RenderFlag & RENDER_CHROME4)
 							renderFlags = RENDER_CHROME4;
@@ -2124,6 +2667,7 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 						EnableDepthMask();
 					}
 
+                    objectWater.ApplyBlend();
 					if (m->ExpandedVertexIndices == NULL && m->NumTriangles > 0)
 					{
 						int expandedCount = 0;
@@ -2181,13 +2725,10 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 					// never consume LightTransform. The legacy path nevertheless rebuilt
 					// per-normal lighting for every extra pass. Defer it until the final
 					// render mode is known and only compute it for lit texture passes.
-					if (EnableLight && renderFlags == RENDER_TEXTURE)
-					{
-						for (int normal = 0; normal < m->NumNormals; ++normal)
-						{
-							VectorScale(BodyLight, IntensityTransform[i][normal], LightTransform[i][normal]);
-						}
-					}
+					if (RenderFlag & RENDER_WAVE)
+						EnsureDeferredNormals(this, i);
+
+
 
 					auto vertices = RenderArrayVertices;
 					auto colors = RenderArrayColors;
@@ -2214,9 +2755,42 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
                     if(indexedBaseEnabled && (CrowdMeshBudget::Current() || g_BmdSnowSuppressUI || SceneFlag==MAIN_SCENE) && m->ExpandedVertexCount>0 &&
                         m->ExpandedVertexCount<=MAX_VERTICES*3 && renderFlags==RENDER_TEXTURE &&
                         !(RenderFlag&(RENDER_WAVE|RENDER_WAVE_EXT|RENDER_SHADOWMAP|RENDER_NODEPTH)) &&
-                        !EnableWave && BmdSnowCoverAt(BodyOrigin)<=0.025f)
+                        !EnableWave && getSnowCover()<=0.025f)
                         indexedBase=PrepareIndexedBase(m);
 #endif
+#ifndef SHADER_VERSION_TEST
+                    const auto& gpuPose = g_OpaqueGpuPose;
+                    if (indexedBase && indexedBase->topology.corners.size() >= 64 &&
+                        CrowdMeshSubmission::Active() && gpuPose.model == this &&
+                        gpuPose.generation == g_ExpandedPositionGeneration && EnableLight &&
+                        RenderFlag == RENDER_TEXTURE && Alpha == 1.f && pBitmap->Components == 3 &&
+                        BlendMesh > -2 && m->Texture != BlendMesh && DepthTestEnable && DepthMaskEnable &&
+                        !invasionPreviewMin && !g_KundunMeshPassProfileActive && !g_BmdSnowSuppressUI &&
+                        g_RenderBackend.GetActiveType() != RENDER_BACKEND_TYPE_MODERN)
+                    {
+                        CrowdDetailProfile::Scope gpuStage(CrowdDetailProfile::OpaqueGpu);
+                        const auto context = GetMeshBufferContext();
+                        auto& base = *indexedBase;
+                        const bool drawn = !base.compactIndices.empty()
+                            ? LegacyOpaqueSkinning::Draw(base.opaqueGpu, context, gpuPose, m->Vertices, base.vertexMap,
+                                base.normalMap, base.baseUV, base.compactIndices, IntensityTransform[i], m->NumNormals, BodyLight)
+                            : LegacyOpaqueSkinning::Draw(base.opaqueGpu, context, gpuPose, m->Vertices, base.vertexMap,
+                                base.normalMap, base.baseUV, base.topology.indices, IntensityTransform[i], m->NumNormals, BodyLight);
+                        if (drawn)
+                        {
+                            if (CrowdDetailProfile::Get().active) ++CrowdDetailProfile::Get().opaqueGpuDraws;
+                            return;
+                        }
+                    }
+#endif
+					if (EnableLight && renderFlags == RENDER_TEXTURE)
+					{
+						for (int normal = 0; normal < m->NumNormals; ++normal)
+						{
+							VectorScale(BodyLight, IntensityTransform[i][normal], LightTransform[i][normal]);
+						}
+					}
+
                     const bool useExpandedPositionCache = !(RenderFlag & RENDER_WAVE) && !useIndexedGlow && !indexedBase;
 					if (useExpandedPositionCache && m->ExpandedVertexCount > 0)
 					{
@@ -2241,12 +2815,15 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 						|| renderFlags == RENDER_CHROME8
 						|| renderFlags == RENDER_OIL;
 					bool enableColor = EnableLight && renderFlags == RENDER_TEXTURE;
+                    bool indexedBaseStream = false;
+                    bool indexedBaseSmall = false;
 					if (uniformChromeColor)
 					{
 						glColor4f(BodyLight[0], BodyLight[1], BodyLight[2], Alpha);
 					}
 
-					const auto profiledPrepareStart = g_KundunMeshPassProfileActive
+					CrowdDetailProfile::Scope prepareStage(CrowdDetailProfile::MeshPreparation);
+                    const auto profiledPrepareStart = g_KundunMeshPassProfileActive
 						? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 					// The plain chrome pass only needs transformed positions and the
 					// precomputed chrome UV. Keep this hot path out of the generic
@@ -2254,39 +2831,67 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 					// uniform glColor set above, preserving the original glow exactly.
                     if(indexedBase)
                     {
-                        vertices=RenderArrayVertices;textCoords=RenderArrayTexCoords;
+                        vertices=RenderArrayVertices;
+                        textCoords=reinterpret_cast<vec2_t*>(indexedBase->baseUV.data());
                         const auto& topology=indexedBase->topology;
-                        for(size_t n=0;n<topology.corners.size();++n){
-                            const int corner=topology.corners[n];
-                            const int v=m->ExpandedVertexIndices[corner];
-                            const int normal=m->ExpandedNormalIndices[corner];
-                            VectorCopy(VertexTransform[i][v],vertices[n]);
-                            textCoords[n][0]=m->ExpandedTexCoords[corner][0];
-                            textCoords[n][1]=m->ExpandedTexCoords[corner][1];
-                            if(enableColor){colors[n][0]=LightTransform[i][normal][0];colors[n][1]=LightTransform[i][normal][1];colors[n][2]=LightTransform[i][normal][2];colors[n][3]=Alpha;}
+                        indexedBaseSmall = PreferSmallMeshClientArrays(static_cast<int>(topology.corners.size()),
+                            static_cast<int>(topology.indices.size()));
+                        if (!indexedBaseSmall)
+                            indexedBaseStream=BindBaseVertexStream(static_cast<int>(topology.corners.size()),NULL,textCoords,NULL,enableColor,false,
+                                indexedBase->vertexMap.data(),indexedBase->normalMap.data(),i,Alpha);
+                        if (!indexedBaseStream)
+                        {
+                            // The compact index can reference transformed positions directly
+                            // when the topology has a one-to-one position mapping.
+                            const bool directPositions = indexedBase->positionsInOrder;
+                            if (directPositions)
+                            {
+                                vertices = VertexTransform[i];
+                                ++CrowdMeshBudget::Stats().directPositionDraws;
+                            }
+
+                            // Even with direct positions, lighting must follow the normal map.
+                            if (!directPositions || enableColor)
+                                IndexedClientGather::Gather(RenderArrayVertices, colors,
+                                    static_cast<int>(topology.corners.size()), indexedBase->vertexMap.data(),
+                                    indexedBase->normalMap.data(), VertexTransform[i], LightTransform[i],
+                                    enableColor, Alpha, !directPositions);
                         }
                         target_vertex_index=static_cast<int>(topology.corners.size())-1;
                     }
                     else if (useIndexedGlow)
 					{
-						vertices = RenderArrayVertices;
+						vertices = m->GlowPositionsInOrder ? VertexTransform[i] : RenderArrayVertices;
 						textCoords = RenderArrayTexCoords;
-						for (int vertex = 0; vertex < m->GlowVertexCount; ++vertex)
+						const auto gatherGlow = [&](auto copyPositions, auto scrollUV)
 						{
-							const int corner = m->GlowSourceCorners[vertex];
-							const int normal = m->ExpandedNormalIndices[corner];
-							const int sourceVertex = m->ExpandedVertexIndices[corner];
-							VectorCopy(VertexTransform[i][sourceVertex], vertices[vertex]);
-							if (renderFlags == RENDER_CHROME)
+							for (int vertex = 0; vertex < m->GlowVertexCount; ++vertex)
 							{
-								textCoords[vertex][0] = g_chrome[normal][0];
-								textCoords[vertex][1] = g_chrome[normal][1];
+								const unsigned source = static_cast<unsigned>(m->GlowSourceCorners[vertex]);
+								const int normal = source & 0xffffu;
+								if (decltype(copyPositions)::value)
+									VectorCopy(VertexTransform[i][source >> 16], vertices[vertex]);
+								if (decltype(scrollUV)::value)
+								{
+									textCoords[vertex][0] = g_chrome[normal][0] + BlendMeshTexCoordU;
+									textCoords[vertex][1] = g_chrome[normal][1] + BlendMeshTexCoordV;
+								}
+								else
+								{
+									textCoords[vertex][0] = g_chrome[normal][0];
+									textCoords[vertex][1] = g_chrome[normal][1];
+								}
 							}
-							else
-							{
-								textCoords[vertex][0] = g_chrome[normal][0] + BlendMeshTexCoordU;
-								textCoords[vertex][1] = g_chrome[normal][1] + BlendMeshTexCoordV;
-							}
+						};
+						if (m->GlowPositionsInOrder)
+						{
+							if (renderFlags == RENDER_CHROME) gatherGlow(std::false_type{}, std::false_type{});
+							else gatherGlow(std::false_type{}, std::true_type{});
+						}
+						else
+						{
+							if (renderFlags == RENDER_CHROME) gatherGlow(std::true_type{}, std::false_type{});
+							else gatherGlow(std::true_type{}, std::true_type{});
 						}
 						target_vertex_index = m->ExpandedVertexCount - 1;
 					}
@@ -2428,7 +3033,8 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 							}
 					}
 
-					if (g_KundunMeshPassProfileActive)
+					prepareStage.Finish();
+                    if (g_KundunMeshPassProfileActive)
 					{
 						const double prepareMs = std::chrono::duration<double, std::milli>(
 							std::chrono::steady_clock::now() - profiledPrepareStart).count();
@@ -2441,9 +3047,19 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 							g_KundunOtherPrepareMs += prepareMs;
 					}
 
+					if (invasionPreviewMin != nullptr)
+						for (int vertex = 0; vertex < m->NumVertices && vertex < MAX_VERTICES; ++vertex)
+							for (int axis = 0; axis < 3; ++axis)
+							{
+								const float value = VertexTransform[i][vertex][axis];
+								invasionPreviewMin[axis] = min(invasionPreviewMin[axis], value);
+								invasionPreviewMax[axis] = max(invasionPreviewMax[axis], value);
+							}
+
 					if (target_vertex_index != -1)
 					{
-						const auto profiledDrawStart = g_KundunMeshPassProfileActive
+						CrowdDetailProfile::Scope submitStage(CrowdDetailProfile::MeshSubmission);
+                        const auto profiledDrawStart = g_KundunMeshPassProfileActive
 							? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 #ifdef SHADER_VERSION_TEST
 						this->RenderVertexBuffer(i, m, target_vertex_index + 1, vertices, textCoords, colors);
@@ -2464,44 +3080,61 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 						}
 						if (g_LegacyMeshArrayBatchDepth == 0) glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 
-						glVertexPointer(3, GL_FLOAT, 0, vertices);
-						if (enableColor) glColorPointer(4, GL_FLOAT, 0, colors);
-						glTexCoordPointer(2, GL_FLOAT, 0, textCoords);
+                        if (!indexedBaseStream && !useIndexedGlow)
+                        {
+                            SetBodyArrayPointers(vertices, textCoords);
+                            if (enableColor) SetBodyColorPointer(colors);
+                        }
+                        if (CrowdDetailProfile::Get().active && indexedBase &&
+                            RenderFlag == RENDER_TEXTURE && Alpha >= 1.f &&
+                            pBitmap->Components == 3 && DepthTestEnable && DepthMaskEnable)
+                        {
+                            const auto key = std::make_pair(reinterpret_cast<std::uintptr_t>(m), Texture);
+                            ++CrowdDetailProfile::Get().opaqueMeshGroups[key];
+                        }
                         if(indexedBase)
                         {
-                            const bool clientSmall=PreferSmallMeshClientArrays(static_cast<int>(indexedBase->topology.corners.size()),static_cast<int>(indexedBase->topology.indices.size()));
-                            const bool streamed=!clientSmall && BindBaseVertexStream(static_cast<int>(indexedBase->topology.corners.size()),
-                                vertices,textCoords,colors,enableColor);
-                            const bool gpuIndices=!clientSmall && BindBaseIndexBuffer(*indexedBase);
-                            if(clientSmall)++CrowdMeshBudget::Stats().clientSmallMeshDraws;
-                            if(!gpuIndices && glBindBuffer)glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);
-                            glDrawElements(GL_TRIANGLES,static_cast<GLsizei>(indexedBase->topology.indices.size()),
-                                GL_UNSIGNED_INT,gpuIndices?NULL:indexedBase->topology.indices.data());
-                            if(gpuIndices){glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);++CrowdMeshBudget::Stats().gpuBaseIndexDraws;}
+                            const bool gpuIndices = !indexedBaseSmall && BindBaseIndexBuffer(*indexedBase);
+                            if (indexedBaseSmall) ++CrowdMeshBudget::Stats().clientSmallMeshDraws;
+                            if (!gpuIndices) UseLegacyClientIndices();
+                            const bool compact = !indexedBase->compactIndices.empty();
+                            const void* indices = compact ? static_cast<const void*>(indexedBase->compactIndices.data()) :
+                                static_cast<const void*>(indexedBase->topology.indices.data());
+                            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indexedBase->topology.indices.size()),
+                                compact ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, gpuIndices ? nullptr : indices);
+                            if (gpuIndices) { UseLegacyClientIndices(true); ++CrowdMeshBudget::Stats().gpuBaseIndexDraws; }
                             else ++CrowdMeshBudget::Stats().clientBaseIndexDraws;
-                            if(streamed){
+                            if (indexedBaseStream) {
                                 // Other legacy effects still pass CPU pointers.
-                                glVertexPointer(3,GL_FLOAT,0,vertices);
-                                glTexCoordPointer(2,GL_FLOAT,0,textCoords);
-                                if(enableColor)glColorPointer(4,GL_FLOAT,0,colors);
+                                ResetBodyArrayPointers();
+                                SetBodyArrayPointers(vertices, textCoords);
+                                if(enableColor)SetBodyColorPointer(colors);
                             }
                         }
                         else if (useIndexedGlow)
 						{
                             const bool clientSmall=PreferSmallMeshClientArrays(m->GlowVertexCount,m->ExpandedVertexCount);
                             const bool gpuVertices = !clientSmall && BindGlowVertexStream(m->GlowVertexCount, vertices, textCoords);
+                            if (!gpuVertices)
+                            {
+                                SetBodyArrayPointers(vertices, textCoords);
+                            }
+                            else
+                            {
+                                ++CrowdMeshBudget::Stats().skippedGlowPointerSetups;
+                            }
                             const bool gpuIndices = !clientSmall && BindGlowIndexBuffer(m);
                             if(clientSmall)++CrowdMeshBudget::Stats().clientSmallMeshDraws;
-                            if (!gpuIndices && glBindBuffer) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-                            glDrawElements(GL_TRIANGLES, m->ExpandedVertexCount, GL_UNSIGNED_INT,
+                            if (!gpuIndices) UseLegacyClientIndices();
+                            glDrawElements(GL_TRIANGLES, m->ExpandedVertexCount, GL_UNSIGNED_SHORT,
                                 gpuIndices ? NULL : m->GlowIndices);
                             // Subsequent legacy draws pass CPU index pointers.
-                            if (gpuIndices) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+                            if (gpuIndices) UseLegacyClientIndices(true);
                             if (gpuVertices)
                             {
                                 // Restore client pointers before any later legacy draw.
-                                glVertexPointer(3, GL_FLOAT, 0, vertices);
-                                glTexCoordPointer(2, GL_FLOAT, 0, textCoords);
+                                ResetBodyArrayPointers();
+                                SetBodyArrayPointers(vertices, textCoords);
                             }
 						}
 						else
@@ -2514,11 +3147,12 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 							m->ExpandedNormalIndices != NULL &&
 							(!g_BmdSnow.opaqueOnly || pBitmap->Components != 4))
 						{
-							const float cover = BmdSnowCoverAt(BodyOrigin);
+							const float cover = getSnowCover();
 							if (cover > 0.f)
 							{
 								const auto snowStart = g_KundunMeshPassProfileActive
 									? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+								EnsureDeferredNormals(this, i);
 								static float snowOpacity[MAX_VERTICES];
 								const auto opacityForNormal = [&](int normalIndex) -> float {
 									const float normalZ = NormalTransform[i][normalIndex][2];
@@ -2550,7 +3184,7 @@ void BMD::RenderMesh(int i, int RenderFlag, float Alpha, int BlendMesh, float Bl
 								glEnable(GL_POLYGON_OFFSET_FILL);
 								glPolygonOffset(-1.f, -1.f);
 								if (!enableColor) glEnableClientState(GL_COLOR_ARRAY);
-								glColorPointer(4, GL_FLOAT, 0, colors);
+								SetBodyColorPointer(colors);
 								glDrawArrays(GL_TRIANGLES, 0, target_vertex_index + 1);
 								if (!enableColor) glDisableClientState(GL_COLOR_ARRAY);
 								glPopAttrib();
@@ -2629,6 +3263,36 @@ void BMD::RenderBody(int Flag, float Alpha, int BlendMesh, float BlendMeshLight,
 		// Keep those arrays enabled for the complete body and let RenderMesh only
 		// switch GL_COLOR_ARRAY when a pass actually needs per-vertex lighting.
 		// This changes no vertex, texture coordinate, material or draw call.
+        // Keep scripted shadow passes. The regular per-mesh budget would
+        // reject the decorative draw, but it would still run those scripts.
+        const auto* budget = CrowdMeshBudget::Current();
+        const int decorative = RENDER_CHROME | RENDER_METAL | RENDER_CHROME2 | RENDER_CHROME3 |
+            RENDER_CHROME4 | RENDER_CHROME5 | RENDER_CHROME6 | RENDER_CHROME7 | RENDER_CHROME8 | RENDER_OIL;
+        if (budget && budget->textureOnly && (Flag & decorative) && Alpha >= 0.98f)
+        {
+            bool hasScriptedShadow = false;
+            for (int i = 0; i < NumMeshs; ++i)
+            {
+                const auto* script = Meshs[i].m_csTScript;
+                if (script && i != HiddenMesh)
+                {
+                    const BYTE shadowType = Meshs[i].m_csTScript->getShadowMesh();
+                    if (shadowType == SHADOW_RENDER_COLOR || shadowType == SHADOW_RENDER_TEXTURE)
+                    {
+                        hasScriptedShadow = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasScriptedShadow && CrowdMeshBudget::SkipTexturedModelGlow(this, NumMeshs, Flag, Alpha))
+            {
+                ++CrowdMeshBudget::Stats().skippedBodyGlowPasses;
+                return;
+            }
+        }
+        // A queued sprite draw can replace the client array pointers.
+        FlushPendingSpriteBatch();
+        ScopedBodyIndexBinding indexBinding;
 		BeginLegacyMeshArrayBatch();
 #endif
 
@@ -2689,6 +3353,7 @@ void BMD::RenderBody(int Flag, float Alpha, int BlendMesh, float BlendMeshLight,
 
 void BMD::RenderMeshTranslate(int i, int RenderFlag, float Alpha, int BlendMesh, float BlendMeshLight, float BlendMeshTexCoordU, float BlendMeshTexCoordV, int MeshTexture)
 {
+    EnsureDeferredNormals(this,i);
 	if (i >= NumMeshs || i < 0)
 		return;
 
@@ -3489,6 +4154,7 @@ void BMD::AddMeshShadowTriangles(const int blendMesh, const int hiddenMesh, cons
 
 void BMD::RenderBodyShadow(int BlendMesh, int HiddenMesh, int StartMeshNumber, int EndMeshNumber, void* pClothes, int ClothesCount, int MaxMeshes)
 {
+    CrowdDetailProfile::Scope crowdStage(CrowdDetailProfile::ShadowRender);
 	if (g_pOption != NULL && g_pOption->GetRenderShadows() == false)
 		return;
 
@@ -3749,6 +4415,7 @@ void BMD::Release()
             if(baseCache!=g_BaseTopology.end()){
                 if(baseCache->second.indexBuffer && baseCache->second.context==wglGetCurrentContext() && glDeleteBuffers)
                     glDeleteBuffers(1,&baseCache->second.indexBuffer);
+                baseCache->second.opaqueGpu.Release(wglGetCurrentContext());
                 g_BaseTopology.erase(baseCache);
             }
 			SAFE_DELETE_ARRAY(m->ExpandedVertexIndices);

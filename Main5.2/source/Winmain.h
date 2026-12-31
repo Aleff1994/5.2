@@ -104,6 +104,7 @@ extern int  m_Resolution;
 extern int m_nColorDepth;
 
 extern void CheckHack( void);
+extern void MaintainGameHeartbeat(void);
 extern DWORD GetCheckSum( WORD wKey);
 extern void StopMp3(char *Name, BOOL bEnforce=false);
 extern void PlayMp3(char *Name, BOOL bEnforce=false);

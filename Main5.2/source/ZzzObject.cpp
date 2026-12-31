@@ -1,6 +1,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "SkillEffectTextures.h"
 #include "MobileSpiritRender.h"
 #include "../../Utilities/ItemOptionWire.h"
 #include <chrono>
@@ -9,6 +10,7 @@
 #include "CrowdMeshBudget.h"
 #include "ZzzInfomation.h"
 #include "ZzzObject.h"
+extern bool CreateLostTowerSceneFlame(OBJECT* object);
 #include "ZzzCharacter.h"
 #include "ZzzLodTerrain.h"
 #include "ZzzTexture.h"
@@ -650,7 +652,20 @@ void Draw_RenderObject(OBJECT* o, bool Translate, int Select, int ExtraMon)
 
 		if (o->RenderType == RENDER_DARK)
 		{
-			b->RenderBody(RENDER_TEXTURE | RENDER_DARK, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+			if (o->Type == MODEL_LASER && o->SubType == MOBILE_EVIL_HEAD_SUBTYPE)
+			{
+				vec3_t originalLight;
+				VectorCopy(b->BodyLight, originalLight);
+				Vector(1.f, 1.f, 1.f, b->BodyLight);
+				b->RenderBody(RENDER_TEXTURE | RENDER_DARK, o->Alpha, o->BlendMesh,
+					o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV,
+					o->HiddenMesh, BITMAP_EVIL_SPIRIT_BLACK_HEAD);
+				VectorCopy(originalLight, b->BodyLight);
+			}
+			else
+			{
+				b->RenderBody(RENDER_TEXTURE | RENDER_DARK, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+			}
 		}
 		else if (o->Type == MODEL_CHANGE_UP_EFF)
 		{
@@ -1243,6 +1258,17 @@ void Draw_RenderObject(OBJECT* o, bool Translate, int Select, int ExtraMon)
 			b->StreamMesh = 0;
 			b->RenderMesh(0, RENDER_DARK, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV);
 			b->StreamMesh = -1;
+		}
+		else if (gMapManager->currentMap == WD_55LOGINSCENE && gmProtect->LookAndFeel == 2 &&
+			(o->Type == 86 || o->Type == 90))
+		{
+			// These layers use additive blending, so tint their light directly.
+			if (o->Type == 90)
+				Vector(0.64f, 0.11f, 0.042f, b->BodyLight);
+			else
+				Vector(0.25f, 0.042f, 0.016f, b->BodyLight);
+			b->RenderBody(RENDER_TEXTURE, o->Alpha, -2, 1.f,
+				o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
 		}
 		else if (gMapManager->currentMap == WD_55LOGINSCENE && o->Type == MODEL_DRAGON)
 		{
@@ -3089,6 +3115,11 @@ static bool IsClassicChainLostTowerPortal(const OBJECT* o)
 
 void RenderObjectVisual(OBJECT* o)
 {
+	const int world = gMapManager->currentMap;
+	// These are the only Lorencia objects with a separate visual update.
+	if (world == WD_0LORENCIA && o->Type != MODEL_WATERSPOUT && o->Type != MODEL_MERCHANT_ANIMAL01)
+		return;
+
 	BMD* b = gmClientModels->GetModel(o->Type);
 
 	if (b == NULL)
@@ -3601,20 +3632,8 @@ void RenderObjectVisual(OBJECT* o)
 	}
 }
 
-bool ForceRenderObject(OBJECT* o)
+static bool ForceRenderObject(OBJECT* o, int iMapIndex)
 {
-	// The map cannot change while a frame is traversing the static-object
-	// lists.  Resolve it only when World changes instead of once per object.
-	// Dense maps such as Lorencia call this function hundreds of times per
-	// frame, while the result is identical for every call.
-	static int cachedWorld = -2147483647;
-	static int cachedMapIndex = -1;
-	if (cachedWorld != World)
-	{
-		cachedWorld = World;
-		cachedMapIndex = gMapManager->FindMapIndex(World);
-	}
-	const int iMapIndex = cachedMapIndex;
 
 	if (iMapIndex <= WD_92GMACHERON2)
 	{
@@ -4162,8 +4181,9 @@ void RenderObjects()
 	if (staticObjectMeshStateBatch)
 		BeginLegacyMeshArrayBatch();
 
-	// Map-dependent block bounds are constant for this entire pass.
+	// Map-dependent block bounds and force-render rules are constant for this pass.
 	float FrustrumRange = -180;
+	const int forcedObjectMap = gMapManager->FindMapIndex(World);
 
 	if (iMapIndex == WD_134ASHEN_AIDA || iMapIndex == WD_135OLD_KETHOTUM || iMapIndex == WD_136BLAZEKE_KETHOTUM /*|| IsKanturuUnderGround()*/)
 	{
@@ -4189,7 +4209,8 @@ void RenderObjects()
 			{
 				bool FrustrumEnable;
 
-				for (FrustrumEnable = ForceRenderObject(o); ; FrustrumEnable = ForceRenderObject(o))
+				for (FrustrumEnable = ForceRenderObject(o, forcedObjectMap); ;
+					FrustrumEnable = ForceRenderObject(o, forcedObjectMap))
 				{
 					if (FrustrumEnable)
 					{
@@ -4945,7 +4966,7 @@ void MoveObject(OBJECT* o)
 			break;
 		case 24:
 			o->HiddenMesh = -2;
-			if (rand() % 64 == 0)
+			if (!CreateLostTowerSceneFlame(o) && rand() % 64 == 0)
 				CreateEffectSync(BITMAP_FLAME, o->Position, o->Angle, o->Light);
 			//o->BlendMeshTexCoordV = (int)WorldTime%1000 * 0.001f;
 			break;
@@ -5546,6 +5567,15 @@ OBJECT* CreateObject(int Type, vec3_t Position, vec3_t Angle, float Scale)
 		switch (Type)
 		{
 		case MODEL_BRIDGE:
+            // Mesh 1 is bridge_shadow01.tga: its bind transform makes it a
+            // vertical curtain across the open arches, not structural stone.
+            // Keep the native hide-mesh renderer path and every other model.
+            {
+                BMD* bridge = gmClientModels->GetModel(Type);
+                if (bridge && bridge->NumMeshs == 2 &&
+                    _stricmp(bridge->Textures[1].FileName, "bridge_shadow01.tga") == 0)
+                    o->HiddenMesh = 1;
+            }
 			o->CollisionRange = -50.f;
 			break;
 		case MODEL_HOUSE01 + 2:
@@ -7941,7 +7971,11 @@ void CreateItem(ITEM_t* tItem, BYTE* Item, vec3_t Position, int CreateFlag)
 	// inventario. Isso elimina divergencias em itens customizados/reordenados.
 	if (g_pNewItemTooltip != NULL)
 	{
+		// Scripted names may have only a plain white fallback. Keep the drop classification in that case.
+		const auto dropColor = tItem->RenderColor;
 		g_pNewItemTooltip->CreateItemName(tItem);
+		if (tItem->RenderColor == TEXT_COLOR_WHITE)
+		    tItem->RenderColor = dropColor;
 	}
 
 	//if (tItem->Name[0] != '\0')
@@ -11541,7 +11575,7 @@ LABEL_334:
 		}
 		else
 		{
-			int texture = 0;
+			int texture = -1;
 			if (Type == (MODEL_ARMOR + 53))
 			{
 				texture = BITMAP_SKIN_ARMOR_SUCCUBUS;
@@ -12188,8 +12222,13 @@ void NextGradeObjectRender(CHARACTER* c, bool reducedCrowdGlow)
 }
 
 
+extern bool g_RenderInventoryGrid;
+
+bool IsRenderingRankingPhoto();
+
 void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int ItemLevel, int Option1, int ExtOption, int Select, int RenderType)
 {
+	const int renderLevel = IsRenderingRankingPhoto() ? 4 : g_pOption->GetRenderLevel();
 	int Level = (ItemLevel >> 3) & 15;
 
 	if (RenderType & RENDER_WAVE)
@@ -12420,9 +12459,9 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 		break;
 	}
 
-	if (g_pOption->GetRenderLevel() < 4)
+	if (renderLevel < 4)
 	{
-		Level = min(Level, g_pOption->GetRenderLevel() * 2 + 5);
+		Level = min(Level, renderLevel * 2 + 5);
 	}
 
 	if (fw != NULL)
@@ -13093,7 +13132,7 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 				VectorMul(l, Light, b->BodyLight);
 				RenderPartObjectBody(b, o, Type, Alpha, RenderType);
 			}
-			else if (UseReducedCrowdEquipmentGlow(o) && Select == 0)
+			else if (((g_RenderInventoryGrid && Level < 13) || UseReducedCrowdEquipmentGlow(o)) && Select == 0)
 			{
 				// Dense-player LOD: preserve the textured item and one recognisable
 				// level/excellent colour pass, instead of drawing the same complete
@@ -13102,7 +13141,7 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 				Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 				RenderPartObjectBody(b, o, Type, Alpha, RenderType);
 
-				if ((Option1 & 63) == 0 && g_pOption->GetRenderLevel() != 0)
+				if ((Option1 & 63) == 0 && renderLevel != 0)
 				{
 					const int chrome = (Level < 11) ? RENDER_CHROME
 						: ((Level < 13) ? RENDER_CHROME2 : RENDER_CHROME4);
@@ -13110,35 +13149,35 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 						chrome | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 				}
 			}
-			else if (g_pOption->GetRenderLevel())
+			else if (renderLevel)
 			{
-				if (Level < 8 && g_pOption->GetRenderLevel() >= 1)  //  +7
+				if (Level < 8 && renderLevel >= 1)  //  +7
 				{
 					Vector(Light[0] * 0.8f, Light[1] * 0.8f, Light[2] * 0.8f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT, 1.f);
 				}
-				else if (Level < 9 && g_pOption->GetRenderLevel() >= 1)  //  +8
+				else if (Level < 9 && renderLevel >= 1)  //  +8
 				{
 					Vector(Light[0] * 0.8f, Light[1] * 0.8f, Light[2] * 0.8f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT, 1.f);
 				}
-				else if (Level < 10 && g_pOption->GetRenderLevel() >= 2) //  +9
+				else if (Level < 10 && renderLevel >= 2) //  +9
 				{
 					Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_METAL | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 				}
-				else if (Level < 11 && g_pOption->GetRenderLevel() >= 2) //  +10
+				else if (Level < 11 && renderLevel >= 2) //  +10
 				{
 					Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_METAL | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 				}
-				else if (Level < 12 && g_pOption->GetRenderLevel() >= 3) //  +11
+				else if (Level < 12 && renderLevel >= 3) //  +11
 				{
 					Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
@@ -13146,7 +13185,7 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_METAL | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 				}
-				else if (Level < 13 && g_pOption->GetRenderLevel() >= 3) //  +12
+				else if (Level < 13 && renderLevel >= 3) //  +12
 				{
 					Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
@@ -13154,7 +13193,7 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_METAL | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 				}
-				else if (Level < 14 && g_pOption->GetRenderLevel() >= 4) //  +13
+				else if (Level < 14 && renderLevel >= 4) //  +13
 				{
 					Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
@@ -13162,7 +13201,7 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_METAL | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 				}
-				else if (Level < 15 && g_pOption->GetRenderLevel() >= 4) //  +14
+				else if (Level < 15 && renderLevel >= 4) //  +14
 				{
 					Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
@@ -13170,7 +13209,7 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_METAL | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 					RenderPartObjectBodyColor(b, o, Type, Alpha, RENDER_CHROME | RENDER_BRIGHT | (RenderType & RENDER_EXTRA), 1.f);
 				}
-				else if (Level < 16 && g_pOption->GetRenderLevel() >= 4) //  +15
+				else if (Level < 16 && renderLevel >= 4) //  +15
 				{
 					Vector(Light[0] * 0.9f, Light[1] * 0.9f, Light[2] * 0.9f, b->BodyLight);
 					RenderPartObjectBody(b, o, Type, Alpha, RenderType);
@@ -13191,7 +13230,7 @@ void RenderPartObjectEffect(OBJECT* o, int Type, vec3_t Light, float Alpha, int 
 			}
 		}
 
-		if (g_pOption->GetRenderLevel() == 0 || fw != NULL)
+		if (renderLevel == 0 || fw != NULL)
 		{
 			return;
 		}

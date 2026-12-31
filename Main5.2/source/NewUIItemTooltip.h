@@ -57,7 +57,11 @@ public:
 	void OpenItemTooltipText(const char* filename);
 	void OpenItemLevelTooltip(const char* filename);
 
-	void RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell, int InvenType = 0, bool bItemTextListBoxUse = false, bool bRender3d = false);
+	void RenderItemTooltip(int sx, int sy, ITEM* pItem, bool Sell, int InvenType = 0, bool bItemTextListBoxUse = false, bool bRender3d = false, bool fromInventory = false);
+    void RenderInventoryTooltip(int x, int y, ITEM* item, int inventoryType = 0)
+    {
+        RenderItemTooltip(x, y, item, false, inventoryType, false, false, true);
+    }
 
 	void SetTooltipValueText(char* Description, char* information, int NextLine, int* color, int Num, ITEM* pItem, Script_Item* pItemAtrr, int iItemLevel);
 	void SetNeedStrDex(int* iDecNeedStrength, int* iDecNeedDex, int iItemLevel, ITEM* pItem);
@@ -85,8 +89,10 @@ public:
 	};
 public:
  bool IsRichTooltip() const { return current_item && m_RichTooltip; }
+ bool IsLook2Card() const { return IsRichTooltip() && m_Look2Card; }
 private:
  bool m_RichTooltip=false;
+ bool m_Look2Card = false;
 	int position_name;
 	ITEM* current_item;
 	int m_ItemLevel;

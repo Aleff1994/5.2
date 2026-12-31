@@ -2,6 +2,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "IndependentTierView.h"
 #include "NewUIMyInventory.h"
 #include "ExcellentEquippedView.h"
 #include "NewUISystem.h"
@@ -47,6 +48,19 @@ using namespace SEASON3B;
 CheckerTime time_item_post(3.0);
 namespace
 {
+	RECT GetAncientLabelBounds(const POINT& origin)
+	{
+#if MAIN_UPDATE > 303
+#ifdef test_main_dev
+		return { origin.x + 15, origin.y + 28, origin.x + 80, origin.y + 43 };
+#else
+		return { origin.x + 5, origin.y + 25, origin.x + 65, origin.y + 40 };
+#endif
+#else
+		return { origin.x + 66, origin.y + 25, origin.x + 123, origin.y + 40 };
+#endif
+	}
+
 	struct InventoryPageConfig
 	{
 		bool Loaded;
@@ -790,6 +804,7 @@ void SEASON3B::CNewUIMyInventory::SetRepairMode(bool bRepair)
 bool SEASON3B::CNewUIMyInventory::UpdateMouseEvent()
 {
 	SyncLook4Layout();
+	g_csItemOption.SetViewOptionList(false);
 	if (m_Look4Enabled && GMProtect->LookAndFeelType() == 4 && !CNewUIInventoryCtrl::GetPickedItem()
 		&& IsPress(VK_LBUTTON) && CheckMouseIn(m_Pos.x+3,m_Pos.y+3,28,17))
 	{
@@ -829,6 +844,11 @@ bool SEASON3B::CNewUIMyInventory::UpdateMouseEvent()
 		m_MoveStartPos.y = MouseY;
 	}
 	// === FIM DA LÓGICA DE MOVIMENTAÇÃO ===
+
+	const RECT ancientLabel = GetAncientLabelBounds(m_Pos);
+	g_csItemOption.SetViewOptionList(!m_bMoving && !CNewUIInventoryCtrl::GetPickedItem()
+		&& CheckMouseIn(ancientLabel.left, ancientLabel.top, ancientLabel.right - ancientLabel.left,
+			ancientLabel.bottom - ancientLabel.top));
 
 	// Agora continua com o código original do inventário
 	int invenCtrlCount = IsInventoryPageMode() ? GetInventoryPageMax(this->GetInvenEnableCnt()) : this->GetInvenEnableCnt();
@@ -942,18 +962,6 @@ bool SEASON3B::CNewUIMyInventory::UpdateMouseEvent()
 	else
 	{
 	LABEL_NEXT:
-		g_csItemOption.SetViewOptionList(false);
-#if MAIN_UPDATE > 303
-		if (CheckMouseIn(m_Pos.x + 5, m_Pos.y + 20, 60, 15) == true)
-		{
-			g_csItemOption.SetViewOptionList(true);
-		}
-#else
-		if (CheckMouseIn(m_Pos.x + 66, m_Pos.y + 20, 57, 15) == true)
-		{
-			g_csItemOption.SetViewOptionList(true);
-		}
-#endif
 
 		if (CheckMouseIn(m_Pos.x - (UseLook4Inventory() ? 260 : 0), m_Pos.y, INVENTORY_WIDTH + (UseLook4Inventory() ? 260 : 0), INVENTORY_HEIGHT))
 		{
@@ -1088,6 +1096,7 @@ bool SEASON3B::CNewUIMyInventory::Update()
 
 	if (this->IsVisible())
 	{
+		IndependentTierView::Get().WarmInventory();
 		m_iPointedSlot = -1;
 
 		for (int i : EquipmentInven)
@@ -1173,20 +1182,30 @@ void SEASON3B::CNewUIMyInventory::RenderSetOption()
 
 	g_pRenderText->SetBgColor(0);
 	g_pRenderText->SetFont(g_hFontBold);
+	const RECT label = GetAncientLabelBounds(m_Pos);
 
+	if (gmProtect->LookAndFeel == 2)
+	{
+		char text[128];
+		sprintf_s(text, "[%s]", GlobalText[989]);
+		g_pRenderText->RenderText(label.left, label.top, text, label.right - label.left, 0, RT3_SORT_CENTER);
+	}
+	else
+	{
 #if MAIN_UPDATE > 303
 #ifdef 	test_main_dev
-	g_pRenderText->RenderText(m_Pos.x + 15, m_Pos.y + 28, GlobalText[989], 65, 0, RT3_SORT_CENTER);
+		g_pRenderText->RenderText(label.left, label.top, GlobalText[989], label.right - label.left, 0, RT3_SORT_CENTER);
 #else
 	unicode::t_char strText[128];
 	unicode::_sprintf(strText, "[Ancient]");
-	g_pRenderText->RenderText(m_Pos.x + 5, m_Pos.y + 25, strText, 60, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(label.left, label.top, strText, label.right - label.left, 0, RT3_SORT_CENTER);
 #endif // test_main_dev
 #else
 	unicode::t_char strText[128];
 	unicode::_sprintf(strText, "[%s]", GlobalText[989]);
-	g_pRenderText->RenderText(m_Pos.x + 66, m_Pos.y + 25, strText, 57, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(label.left, label.top, strText, label.right - label.left, 0, RT3_SORT_CENTER);
 #endif
+	}
 
 	if (g_csItemOption.IsViewOptionList() == true)
 	{
@@ -1364,6 +1383,7 @@ void SEASON3B::CNewUIMyInventory::OpenningProcess()
 
 void SEASON3B::CNewUIMyInventory::ClosingProcess()
 {
+	g_csItemOption.SetViewOptionList(false);
 	m_Look4Rotating = false;
 	SAFE_DELETE(m_Look4Photo);
 	for (int i = 0; i < this->GetInvenEnableCnt(); i++)
@@ -3215,40 +3235,17 @@ bool SEASON3B::CNewUIMyInventory::InventoryProcess()
 		}
 		// clique direito para vender na loja NPC
 		else if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_NPCSHOP) == true
-			&& g_pNPCShop->IsRepairShop() == false
 			&& g_pNPCShop->IsSellingItem() == false)
 		{
 			int InvenIndex = -1;
 			ITEM* pItem = this->FindItemAtPt(MouseX, MouseY, &InvenIndex);
 
-			if (pItem == NULL)
+			if (pItem == NULL || pPickedItem != NULL)
 			{
 				return false;
 			}
 
-			// Skill books/parchments must be learned with the right button even
-			// while the NPC shop is still open.  Previously this branch treated
-			// every inventory item as a sale before the normal use-item code ran.
-			const int itemKind2 = GMItemMng->GetKind2(pItem->Type);
-			if (itemKind2 == ItemKind2::SKILL_SCROLL_1 ||
-				itemKind2 == ItemKind2::SKILL_SCROLL_2 ||
-				itemKind2 == ItemKind2::SKILL_ORB ||
-				itemKind2 == ItemKind2::SKILL_PARCHMENT)
-			{
-				Script_Item* itemInfo = GMItemMng->find(pItem->Type);
-				const WORD strength = CharacterAttribute->Strength + CharacterAttribute->AddStrength;
-				const WORD energy = CharacterAttribute->Energy + CharacterAttribute->AddEnergy;
-				if (itemInfo != NULL && CharacterAttribute->Level >= itemInfo->RequireLevel &&
-					energy >= pItem->RequireEnergy && strength >= pItem->RequireStrength)
-				{
-					const int useIndex = this->GetInvenSlotIndex(pItem->x, pItem->y, InvenIndex);
-					g_byItemUseType = 0;
-					SendRequestUse(useIndex, 0);
-				}
-				return true;
-			}
-
-			if (CharacterMachine->Gold + ItemValue(pItem) > 2000000000)
+			if (CharacterMachine->Gold + ItemValue(pItem, 1) > 2000000000)
 			{
 				g_pChatListBox->AddText("", GlobalText[3148], SEASON3B::TYPE_SYSTEM_MESSAGE);
 				return true;
@@ -3286,14 +3283,14 @@ bool SEASON3B::CNewUIMyInventory::InventoryProcess()
 				return false;
 			}
 
-			int iSourceIndex = this->GetInvenSlotIndex(pItem->x, pItem->y, InvenIndex);
+			int iSourceIndex = pItem->x + pItem->y * pOwnerInventory->GetNumberOfColumn();
 			iSourceIndex = this->SlotCntSendSrcInvenIndex(iSourceIndex, InvenIndex) + MAX_EQUIPMENT_INDEX;
 
 			if (CNewUIInventoryCtrl::CreatePickedItem(pOwnerInventory, pItem))
 			{
 				pOwnerInventory->RemoveItem(pItem);
 				SendRequestSell(iSourceIndex);
-				CNewUIInventoryCtrl::DeletePickedItem();
+				CNewUIInventoryCtrl::GetPickedItem()->HidePickedItem();
 				return true;
 			}
 
@@ -3960,7 +3957,7 @@ void SEASON3B::CNewUIMyInventory::RenderItemToolTip(int iSlotIndex)
 
 			if (m_RepairMode == REPAIR_MODE_OFF)
 			{
-				g_pNewItemTooltip->RenderItemTooltip(iTargetX, iTargetY, pEquipmentItemSlot, false);
+				g_pNewItemTooltip->RenderInventoryTooltip(iTargetX, iTargetY, pEquipmentItemSlot);
 			}
 			else
 			{

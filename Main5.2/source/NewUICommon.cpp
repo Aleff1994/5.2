@@ -1396,6 +1396,27 @@ void SEASON3B::window_nomal(float RenderOriginX, float RenderOriginY, int type, 
 #endif
 }
 
+void RenderClassicEventDialog(float x, float y, float width, float height)
+{
+	if (width <= 12.f || height <= 0.f)
+		return;
+
+	// Darken the surface enough to keep the text readable over bright maps.
+	glColor4f(0.045f, 0.037f, 0.030f, 0.96f);
+	RenderColor(x + 4.f, y + 4.f, width - 8.f, height - 8.f);
+	EndRenderColor();
+	EnableAlphaTest();
+	glColor4f(1.f, 1.f, 1.f, 1.f);
+
+	const float top = min(46.f, height * 0.5f);
+	const float bottom = min(36.f, height - top);
+	const float middle = height - top - bottom;
+	SEASON3B::RenderImage(SEASON3B::CNewUIMessageBoxMng::IMAGE_MSGBOX_TOP, x, y, width, top);
+	if (middle > 0.f)
+		SEASON3B::RenderImage(SEASON3B::CNewUIMessageBoxMng::IMAGE_MSGBOX_MIDDLE, x, y + top, width, middle);
+	SEASON3B::RenderImage(SEASON3B::CNewUIMessageBoxMng::IMAGE_MSGBOX_BOTTOM, x, y + height - bottom, width, bottom);
+}
+
 void SEASON3B::window_emergent(CNewUIMessageBoxBase* pMsgBox, int iMiddleFrameCount, int type)
 {
 	float iRenderFrameX = pMsgBox->GetPos().x;
@@ -1433,7 +1454,7 @@ void SEASON3B::window_emergent(CNewUIMessageBoxBase* pMsgBox, int iMiddleFrameCo
 #elif MAIN_UPDATE > 303
 	if (gmProtect->checkold_school())
 	{
-		g_pUIManager->RenderWindowBase(iRenderSizeY, -1, iRenderFrameY);
+		RenderClassicEventDialog(iRenderFrameX, iRenderFrameY, iRenderSizeX, iRenderSizeY);
 	}
 	else
 	{
@@ -1452,7 +1473,7 @@ void SEASON3B::window_emergent(CNewUIMessageBoxBase* pMsgBox, int iMiddleFrameCo
 		RenderImage(CNewUIMessageBoxMng::IMAGE_MSGBOX_BOTTOM, iRenderFrameX, iRenderFrameY, iRenderSizeX, MSGBOX_BOTTOM_HEIGHT);
 	}
 #else
-	g_pUIManager->RenderWindowBase(iRenderSizeY, -1, iRenderFrameY);
+	RenderClassicEventDialog(iRenderFrameX, iRenderFrameY, iRenderSizeX, iRenderSizeY);
 #endif
 }
 

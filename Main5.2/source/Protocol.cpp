@@ -37,6 +37,10 @@ BOOL ProtocolCoreEx(BYTE head, BYTE* lpMsg, int size, int key) // OK
 		case 0x63:
 			IndependentTierView::Get().Receive(lpMsg,size);
 			return 1;
+		case 0x65:
+		case 0x66:
+			if(lpMsg[0]==0xC1)IndependentTierView::Get().ReceivePush(lpMsg,size,lpMsg[3]==0x65);
+			return 1;
 		case 0xF4:
 		{
 			PMSG_BOSS_SPAWN_CAMERA_RECV* config = (PMSG_BOSS_SPAWN_CAMERA_RECV*)lpMsg;

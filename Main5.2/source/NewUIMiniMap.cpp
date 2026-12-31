@@ -280,7 +280,6 @@ void SEASON3B::CNewUIMiniMap::LoadImages()
 	LoadBitmap("Interface\\mini_map_ui_portal.tga", IMAGE_MINIMAP_INTERFACE + 4, GL_LINEAR);
 	LoadBitmap("Interface\\mini_map_ui_npc.tga", IMAGE_MINIMAP_INTERFACE + 5, GL_LINEAR);
 	LoadBitmap("Interface\\mini_map_ui_cancel.tga", IMAGE_MINIMAP_INTERFACE + 6, GL_LINEAR);
-	LoadBitmap("Interface\\HUD\\minimap_frame_neon.tga", IMAGE_MINIMAP_CLASSIC_FRAME, GL_LINEAR);
 	LoadBitmap("FullMiniMap\\map_radar.tga", IMAGE_MINIMAP_CUSTOM_MARKERS, GL_LINEAR);
 }
 
@@ -293,7 +292,6 @@ void SEASON3B::CNewUIMiniMap::UnloadImages()
 	DeleteBitmap(IMAGE_MINIMAP_INTERFACE + 4);
 	DeleteBitmap(IMAGE_MINIMAP_INTERFACE + 5);
 	DeleteBitmap(IMAGE_MINIMAP_INTERFACE + 6);
-	DeleteBitmap(IMAGE_MINIMAP_CLASSIC_FRAME);
 	DeleteBitmap(IMAGE_MINIMAP_CUSTOM_MARKERS);
 }
 
@@ -864,7 +862,7 @@ void SEASON3B::CNewUIMiniMap::runtime_render_map(bool rendername)
 		RenderColor(this->m_RenderFrameX, this->m_RenderFrameY,
 			this->m_RenderSizeX, this->m_RenderSizeY, 0.0, false, false);
 		EndRenderColor();
-		DisableAlphaBlend();
+		EnableAlphaTest(false);
 		glColor4f(1.f, 1.f, 1.f, 1.f);
 		RenderBitmap(IMAGE_MINIMAP_INTERFACE, this->m_RenderFrameX, this->m_RenderFrameY,
 			this->m_RenderSizeX, this->m_RenderSizeY, 0.f, 0.f, 1.f, 1.f, false, false, 1.0f);
@@ -878,11 +876,15 @@ void SEASON3B::CNewUIMiniMap::runtime_render_map(bool rendername)
 		RenderColor(this->m_RenderFrameX,this->m_RenderFrameY,
 			this->m_RenderSizeX,this->m_RenderSizeY,0.0,false,false);
 		EndRenderColor();
+		EnableAlphaTest(false);
+		glColor4f(1.f, 1.f, 1.f, 1.f);
 		RenderBitmapLocalProjection(IMAGE_MINIMAP_INTERFACE,Tx+p2[0],Ty+p2[1],
 			512.f*renderZoom,512.f*renderZoom,angle,0.f,0.f,1.f,1.f,false);
 	}
 	else
 	{
+		EnableAlphaTest(false);
+		glColor4f(1.f, 1.f, 1.f, 1.f);
 		RenderBitmapLocalProjection(IMAGE_MINIMAP_INTERFACE, Tx + p2[0], Ty + p2[1], (512 * this->m_RenderZoom), (512 * this->m_RenderZoom), angle, 0.f, 0.f, 1.f, 1.f, false);
 	}
 
@@ -985,9 +987,7 @@ void SEASON3B::CNewUIMiniMap::runtime_render_map(bool rendername)
 		const float outerY=this->m_RenderFrameY-20.f;
 		const float outerW=this->m_RenderSizeX+12.f;
 		const float outerH=this->m_RenderSizeY+38.f;
-		if(!UsesFullMapFrame())
-		{
-		EnableAlphaBlend();
+		DisableAlphaBlend();
 		glColor4f(0.025f, 0.027f, 0.031f, 0.98f);
 		RenderColor(this->m_RenderFrameX - 6.f, this->m_RenderFrameY - 20.f,
 			this->m_RenderSizeX + 12.f, 20.f, 0.0, false, false);
@@ -1018,16 +1018,6 @@ void SEASON3B::CNewUIMiniMap::runtime_render_map(bool rendername)
 		RenderColor(outerX,outerY+outerH-3.f,12.f,3.f,0.0,false,false);
 		RenderColor(outerX+outerW-12.f,outerY+outerH-3.f,12.f,3.f,0.0,false,false);
 		EndRenderColor();
-		}
-		if(UsesFullMapFrame())
-		{
-			EnableAlphaTest(); glColor4f(1.f,1.f,1.f,1.f);
-			RenderBitmapLocalRotate2(IMAGE_MINIMAP_CLASSIC_FRAME,
-				this->m_RenderFrameX+(this->m_RenderSizeX*0.5f),
-				this->m_RenderFrameY+(this->m_RenderSizeY*0.5f),
-				this->m_RenderSizeX+20.f,this->m_RenderSizeY+20.f,0.f,
-				0.f,0.f,1.f,1.f,false);
-		}
 
 		// The compact HUD minimap already has the map name and coordinates in its
 		// footer.  Draw this yellow title only in the expanded map window.
@@ -1038,7 +1028,7 @@ void SEASON3B::CNewUIMiniMap::runtime_render_map(bool rendername)
 			const float titleX = this->m_RenderFrameX;
 			const float titleWidth = this->m_RenderSizeX;
 			g_pRenderText->RenderText((int)(titleX / g_fScreenRate_x),
-				(int)(((UsesFullMapFrame()?this->m_RenderFrameY+7.f:this->m_RenderFrameY-17.f)) / g_fScreenRate_y), gMapManager->GetMapName(World),
+				(int)(((this->m_RenderFrameY-17.f)) / g_fScreenRate_y), gMapManager->GetMapName(World),
 				(int)(titleWidth / g_fScreenRate_x), 0, RT3_SORT_CENTER);
 			if (MouseRenderX >= m_RenderFrameX && MouseRenderX < m_RenderFrameX + m_RenderSizeX &&
 				MouseRenderY >= m_RenderFrameY && MouseRenderY < m_RenderFrameY + m_RenderSizeY)
@@ -1080,7 +1070,7 @@ void SEASON3B::CNewUIMiniMap::runtime_render_map(bool rendername)
 					sprintf_s(coordinates, gTextClien.Select("Coordenadas: %d, %d", "Coordinates: %d, %d", "Coordenadas: %d, %d"), coordinateX, coordinateY);
 					g_pRenderText->SetTextColor(75, 240, 235, 255);
 					g_pRenderText->RenderText((int)((m_RenderFrameX + 10.f) / g_fScreenRate_x),
-						(int)((m_RenderFrameY + 7.f) / g_fScreenRate_y), coordinates,
+						(int)((m_RenderFrameY + 6.f) / g_fScreenRate_y), coordinates,
 						(int)(180.f / g_fScreenRate_x), 0, RT3_SORT_LEFT);
 				}
 			}
@@ -1128,7 +1118,7 @@ void SEASON3B::CNewUIMiniMap::runtime_render_map(bool rendername)
 		const float footerX = this->m_RenderFrameX;
 		const float footerWidth = this->m_RenderSizeX;
 		g_pRenderText->RenderText((int)(footerX / g_fScreenRate_x),
-			(int)(((UsesFullMapFrame()?this->m_RenderFrameY+this->m_RenderSizeY-19.f:this->m_RenderFrameY+this->m_RenderSizeY+4.f)) / g_fScreenRate_y), mapPosition,
+			(int)(((this->m_RenderFrameY+this->m_RenderSizeY+4.f)) / g_fScreenRate_y), mapPosition,
 			(int)(footerWidth / g_fScreenRate_x), 0, RT3_SORT_CENTER);
 	}
 	//RenderBitmapRotate(IMAGE_MINIMAP_INTERFACE + 1, Tx, Ty, 40.f, 40.f, Hero->Object.Angle[2] + 135.f, 0.f, 0.f, 32.f / 64.f, 32.f / 256.f, false);

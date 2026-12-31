@@ -37,15 +37,15 @@ float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
 void main(){
  // Continuous slow advection; large crust plates and emissive molten channels.
- vec2 drift=vec2(seconds*.008,-seconds*.005);
+ vec2 drift=vec2(seconds*.004,-seconds*.0025);
  vec2 flow=vec2(sin(uv.y*9.0+seconds*.24),sin(uv.x*8.0-seconds*.19))*.014;
  vec2 q=uv+drift+flow;
  vec3 base=texture2D(lavaTexture,q).rgb;
- float moltenMask=smoothstep(.12,.58,base.r-base.b);
- float crust=noise(q*11.0+vec2(seconds*.025,0.0));
+ float moltenMask=smoothstep(.10,.50,base.r-base.b)*smoothstep(.10,.40,base.r);
+ float crust=.5+.5*sin(q.x*7.0+sin(q.y*5.0)+seconds*.12);
  float pulse=.86+.14*sin(seconds*.85+q.x*8.0+q.y*6.0);
  float heat=clamp(moltenMask*(.8+.2*crust)*pulse,0.0,1.0);
- vec3 rock=base*max(tint.rgb,vec3(.20))*.66;
+ vec3 rock=base*max(tint.rgb,vec3(.28))*.72;
  vec3 molten=mix(vec3(.58,.035,.001),vec3(1.0,.42,.012),smoothstep(.12,.8,heat));
  molten=mix(molten,vec3(1.0,.82,.20),smoothstep(.72,.98,heat));
  if(detailLevel>.5){
@@ -66,7 +66,7 @@ void main(){
  if(!ok){char error[2048]={};glGetProgramInfoLog(p.id,sizeof(error),NULL,error);Log(error);glDeleteProgram(p.id);p.id=0;}}
  glDeleteShader(vs);glDeleteShader(fs);if(!p.id)return p;
  p.time=glGetUniformLocation(p.id,"seconds");p.detail=glGetUniformLocation(p.id,"detailLevel");p.texture=glGetUniformLocation(p.id,"lavaTexture");p.fog=glGetUniformLocation(p.id,"fogEnabled");
- Log("Lava V3 ready: advected crust, thermal channels and filtered relief; existing terrain pass.");return p;
+ Log("Lava V4 ready: slow flow, dark crust, selective thermal channels; continuous low-cost base under load.");return p;
 }
 class Scope {
  GLint previous;bool active;
@@ -75,10 +75,10 @@ public:
   if(!enabled || !Config().material || Config().quality==0)return;
   static bool budgetAvailable=true;
   if(Config().adaptive && fps>0.f){if(fps<Config().lowFps)budgetAvailable=false;else if(fps>=fminf(60.f,Config().lowFps+3.f))budgetAvailable=true;}
-  if(Config().adaptive && !budgetAvailable)return;
+  // Keep the same base material under load; reduce detail, never flash back to legacy.
   Program& p=GetProgram();if(!p.id)return;glGetIntegerv(GL_CURRENT_PROGRAM,&previous);if(previous!=0)return;
   GLint unit=GL_TEXTURE0;glGetIntegerv(GL_ACTIVE_TEXTURE,&unit);glUseProgram(p.id);
-  glUniform1f(p.time,seconds);glUniform1f(p.detail,Config().quality>=3?1.f:0.f);
+  glUniform1f(p.time,seconds);glUniform1f(p.detail,Config().quality>=3 && (!Config().adaptive||budgetAvailable)?1.f:0.f);
   glUniform1i(p.texture,unit-GL_TEXTURE0);glUniform1i(p.fog,glIsEnabled(GL_FOG)?1:0);active=true;
  }
  ~Scope(){if(active)glUseProgram(previous);}

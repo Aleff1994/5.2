@@ -1,7 +1,11 @@
-﻿///////////////////////////////////////////////////////////////////////////////
+///////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "FrameLoad.h"
+#include "MotionVisual.h"
+#include "ParticleAllocationBurst.h"
+#include "JointUpdateProfile.h"
 #include "BoneManager.h"
 #include "ZzzOpenglUtil.h"
 #include "ZzzInfomation.h"
@@ -32,6 +36,43 @@ namespace
 	int g_ParticleActiveEnd = 0;
 	int g_ParticleLiveCount = 0;
 	int g_ParticleSearchStart = 0;
+
+	struct ParticleVisualSample
+	{
+		vec3_t Position;
+		float Scale;
+	};
+	ParticleVisualSample g_PreviousParticleVisuals[MAX_PARTICLES];
+
+	void RememberParticleVisual(int index, const PARTICLE& particle)
+	{
+		ParticleVisualSample& sample = g_PreviousParticleVisuals[index];
+		VectorCopy(particle.Position, sample.Position);
+		sample.Scale = particle.Scale;
+	}
+
+	float InterpolateParticleVisual(int index, const PARTICLE& particle, vec3_t position)
+	{
+		VectorCopy(particle.Position, position);
+		if (SceneFlag != MAIN_SCENE || particle.Type == BITMAP_DAMAGE1 ||
+			particle.Type == BITMAP_DAMAGE2)
+			return particle.Scale;
+
+		const ParticleVisualSample& sample = g_PreviousParticleVisuals[index];
+		vec3_t step;
+		VectorSubtract(particle.Position, sample.Position, step);
+		// Large displacements and sudden scale changes are authored resets.
+		if (DotProduct(step, step) > 96.f * 96.f)
+			return particle.Scale;
+
+		const float previousWeight = MotionVisual::ParticleWeight(timefac(1.0) / REFERENCE_FPS);
+		for (int axis = 0; axis < 3; ++axis)
+			position[axis] -= step[axis] * previousWeight;
+
+		const float scaleStep = particle.Scale - sample.Scale;
+		return fabsf(scaleStep) <= particle.Scale * .35f
+			? particle.Scale - scaleStep * previousWeight : particle.Scale;
+	}
 
     // Reserved subtype 7: short-lived fire attached only to the World55 dragon.
     bool IsLoginDragonBodyFire(const PARTICLE* p) {
@@ -279,6 +320,15 @@ int CreateParticleFpsChecked(int Type, vec3_t Position, vec3_t Angle, vec3_t Lig
 
 int CreateParticle(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int SubType, float Scale, OBJECT* Owner)
 {
+    auto& profile = JointUpdateProfile::Get();
+    if (ParticleAllocationBurst::IsFull())
+    {
+        if (profile.active)
+            ++profile.particleFullSkips;
+        return false;
+    }
+    const auto searchStart = profile.active
+        ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	// Preserve circular first-free order without a remainder per occupied slot.
 	for (int scan = 0, i = g_ParticleSearchStart; scan < MAX_PARTICLES;
 		++scan, i = (i + 1 == MAX_PARTICLES ? 0 : i + 1))
@@ -286,6 +336,7 @@ int CreateParticle(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int Su
 		PARTICLE* o = &Particles[i];
 		if (!o->Live)
 		{
+            JointUpdateProfile::ParticleSearch(static_cast<unsigned>(scan + 1), searchStart);
 			o->Live = true;
 			o->Type = Type;
 			o->TexType = Type;
@@ -877,7 +928,7 @@ int CreateParticle(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int Su
 					inter = (Light[0] - inter) / 15.0f;
 					Vector(0.f, inter, 0.f, o->Velocity);
 
-					//  ìƒ‰.
+					//  색.
 					Luminosity = (float)sinf(WorldTime * 0.002f) * 0.3f + 0.7f;
 					Vector(Luminosity, Luminosity * 0.5f, Luminosity * 0.5f, o->Light);
 				}
@@ -1259,7 +1310,7 @@ int CreateParticle(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int Su
 					o->Position[2] -= (20.f);
 					o->Gravity = (float)(rand() % 10 + 5) * 0.1f;
 				}
-				else if (o->SubType == 6)	// â—Ž
+				else if (o->SubType == 6)	// ◎
 				{
 					o->LifeTime = 25;
 					o->Scale = (float)(rand() % 8 + 50) * 0.01f * Scale;
@@ -1304,7 +1355,7 @@ int CreateParticle(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int Su
 					o->Velocity[2] = -((1.2f) + ((float)(rand() % 20 - 10) * 0.025f));
 					o->Gravity = 2.f + ((float)(rand() % 20 - 10) * 0.05f);
 				}
-				else if (o->SubType == 10)	// BITMAP_FIRE_CURSEDLICH o->SubType == 1ê³¼ ë¹„ìŠ·.
+				else if (o->SubType == 10)	// BITMAP_FIRE_CURSEDLICH o->SubType == 1과 비슷.
 				{
 					o->Position[0] += ((rand() % 10 - 5) * 0.2f);
 					o->Position[1] += ((rand() % 10 - 5) * 0.2f);
@@ -2961,7 +3012,7 @@ int CreateParticle(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int Su
 					VectorCopy(vSpeed, o->Velocity);
 
 					o->Alpha = 1.0f;
-					//o->Scale = (float)(rand()%20)/20.0f+1.0f;	//(1~2 20ë‹¨ê³„)
+					//o->Scale = (float)(rand()%20)/20.0f+1.0f;	//(1~2 20단계)
 					o->LifeTime = rand() % 30 + 20;
 					o->Angle[2] = (float)(rand() % 360);
 					o->Rotation = (float)(rand() % 360);
@@ -4155,19 +4206,24 @@ int CreateParticle(int Type, vec3_t Position, vec3_t Angle, vec3_t Light, int Su
 			}
 			break;
 			}
+			RememberParticleVisual(i, *o);
 			if (i + 1 > g_ParticleActiveEnd)
 			{
 				g_ParticleActiveEnd = i + 1;
 			}
 			g_ParticleSearchStart = (i + 1) % MAX_PARTICLES;
+            if (!o->Live) ParticleAllocationBurst::Invalidate();
 			return i;
 		}
 	}
+    JointUpdateProfile::ParticleSearch(MAX_PARTICLES, searchStart);
+    ParticleAllocationBurst::MarkFull();
 	return false;
 }
 
 void MoveParticles()
 {
+    ParticleAllocationBurst::Scope suspendBurst(false);
 	for (int i = 0; i < 2; ++i)
 	{
 		g_vParticleWindVelo[i] += ((rand() % 2001 - 1000) * (0.001f * 0.6f));
@@ -4191,6 +4247,8 @@ void MoveParticles()
 
 		if (o->Live)
 		{
+			if (SceneFlag == MAIN_SCENE)
+				RememberParticleVisual(i, *o);
 			o->LifeTime -= timefac(1.f);
 
 			if (o->LifeTime <= 0)
@@ -4902,65 +4960,70 @@ void MoveParticles()
 			case BITMAP_FIRE:
 			case BITMAP_FIRE + 2:
 			case BITMAP_FIRE + 3:
+			{
+				// Fractional steps reproduce the original end-of-tick rise at 25 Hz.
+				const float dt = static_cast<float>(timefac(1.f));
+				const auto rise = [o, dt](float acceleration)
+				{
+					const float travel = dt * (o->Gravity + .5f * acceleration * (1.f + dt));
+					o->Gravity += acceleration * dt;
+					o->Position[2] += travel * 10.f;
+					return travel;
+				};
 				switch (o->SubType)
 				{
 				case 0:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Scale -= (timefac(0.04f));
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 17:
 				case 5:
 				case 6:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Scale -= (timefac(0.04f));
 					o->Rotation += (timefac(5));
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 7:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Frame = (15 - o->LifeTime._runvalue) / 6;
 					o->Scale -= (timefac(0.04f));
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 8:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Scale *= (timepow(0.95f));
 					o->Rotation += (timefac(5));
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 9:
 				{
-					o->Gravity += (timefac(0.004f));
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Position[0] = o->Target->Position[0] + o->StartPosition[0];
 					o->Position[1] = o->Target->Position[1] + o->StartPosition[1];
 					o->Position[2] = o->Target->Position[2] + o->StartPosition[2];
-					o->Gravity += (timefac(((rand() % 60) + 60) / 100));
-					o->Scale -= (o->Gravity / 90.f);
+					o->Gravity += timefac(.004f + float((rand() % 60 + 60) / 100));
+					o->Scale -= timefac(o->Gravity / 90.f);
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
+					o->Position[2] += o->Gravity * 10.f; // Absolute offset from the owner.
 				}
 				break;
 				case 11:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					if (o->LifeTime > 12)
 					{
@@ -4968,45 +5031,41 @@ void MoveParticles()
 					}
 					o->Scale += (timefac(0.04f));
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 10:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Scale *= (timepow(0.95f));
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 12:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Rotation += (timefac((float)(rand() % 10 + 10.f)));
 					o->Scale -= (timefac(0.04f));
 					Vector(Luminosity, Luminosity, Luminosity, o->Light);
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 13:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Rotation += (timefac((float)(rand() % 10 + 10.f)));
 					o->Scale -= (timefac(0.04f));
 					Vector(Luminosity, Luminosity, Luminosity, o->Light);
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 14:
 				{
-					o->Gravity += (timefac(0.004f));
+					const float travel = rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
-					o->Rotation += (o->Gravity);
+					o->Rotation += travel;
 					o->Scale += (timefac(0.03f));
 					{
 						const double timepowFactor = timepow(1.1f);
@@ -5017,12 +5076,11 @@ void MoveParticles()
 					if (o->Light[2] <= 0.05f || o->Scale <= 0.0f)
 						o->Live = false;
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 15:
 				{
-					o->Gravity += (timefac(0.004f));
+					rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
 					o->Scale -= (timefac(0.04f));
 					{
@@ -5034,7 +5092,6 @@ void MoveParticles()
 					if (o->Light[2] <= 0.05f || o->Scale <= 0.0f)
 						o->Live = false;
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				case 16:
@@ -5048,27 +5105,26 @@ void MoveParticles()
 				}break;
 				case 18:
 				{
-					o->Gravity += (timefac(0.004f));
+					const float travel = rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
-					o->Scale += (o->Gravity);
+					o->Scale += travel;
 					VectorScale(o->Velocity, timepow(0.98f), o->Velocity);
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 					VectorScale(o->Light, timepow(0.95f), o->Light);
 				}
 				break;
 				default:
 				{
-					o->Gravity += (timefac(0.004f));
+					const float travel = rise(.004f);
 					Luminosity = (float)(o->LifeTime) / 24.f;
-					o->Scale += (o->Gravity);
+					o->Scale += travel;
 					VectorScale(o->Velocity, timepow(0.98f), o->Velocity);
 					o->Frame = (23 - o->LifeTime._runvalue) / 6;
-					o->Position[2] += (o->Gravity * 10.f);
 				}
 				break;
 				}
 				break;
+			}
 			case BITMAP_FIRE + 1:
 				if (o->SubType == 1)
 				{
@@ -9770,6 +9826,7 @@ void RenderParticles(BYTE byRenderOneMore)
 	// attached to the local player.  The original particle simulation remains
 	// untouched and full rendering resumes automatically as the load falls.
 	const int adaptiveStride = GetAdaptiveParticleStride(g_ParticleLiveCount);
+    const int loadLevel = FrameLoad::Level();
 	const int waterParticleQuality = GetEffectiveParticleWaterQuality();
 	static DWORD nextParticleProfile = 0;
 	const DWORD particleProfileNow = GetTickCount();
@@ -9786,6 +9843,43 @@ void RenderParticles(BYTE byRenderOneMore)
 	int profileAdaptiveSkipped = 0;
 	int profileFrustumSkipped = 0;
 
+	// Blend only additive atlases, within the existing sprite batch.
+	// The per-pass cap bounds the extra geometry in crowded scenes.
+	constexpr int extraFrameLimit = 64;
+	int extraFrames = 0;
+	const auto renderAtlas = [&](const PARTICLE& particle, vec3_t position,
+		float width, float height, vec3_t light, float rotation, float ageFrame,
+		int columns, int rows, float inset, bool additive)
+	{
+		const int lastFrame = columns * rows - 1;
+		const float cellWidth = 1.f / columns;
+		const float cellHeight = 1.f / rows;
+		const auto drawFrame = [&](int frame, vec3_t color)
+		{
+			RenderSprite(particle.TexType, position, width, height, color, rotation,
+				(frame % columns) * cellWidth + inset, (frame / columns) * cellHeight + inset,
+				cellWidth - 2.f * inset, cellHeight - 2.f * inset);
+		};
+
+		const int original = std::clamp(static_cast<int>(particle.Frame), 0, lastFrame);
+		const float frame = std::clamp(ageFrame, 0.f, static_cast<float>(lastFrame));
+		const int first = static_cast<int>(frame);
+		const float weight = frame - first;
+		if (SceneFlag != MAIN_SCENE || !additive || extraFrames >= extraFrameLimit ||
+			first != original || first == lastFrame || weight < .01f)
+		{
+			drawFrame(original, light);
+			return;
+		}
+
+		vec3_t currentLight, nextLight;
+		VectorScale(light, 1.f - weight, currentLight);
+		VectorScale(light, weight, nextLight);
+		drawFrame(first, currentLight);
+		drawFrame(first + 1, nextLight);
+		++extraFrames;
+	};
+
 	BeginSpriteArrayBatch();
 
 	for (int i = 0; i < g_ParticleActiveEnd; i++)
@@ -9797,21 +9891,13 @@ void RenderParticles(BYTE byRenderOneMore)
             if(!renderGameParticles && !loginBodyFire)continue;
 			if (sampleParticlePass)
 				++profileLive;
-			if (!loginBodyFire && adaptiveStride > 1 && !IsEssentialParticle(o) && (i % adaptiveStride) != 0)
+			// Only thin unowned environmental sprites. Keep skill targets and damage visible.
+            if (loadLevel && !loginBodyFire && !o->Target && (o->Type == BITMAP_SMOKE || o->Type == BITMAP_CLOUD || o->Type == BITMAP_BUBBLE) &&
+                (i % (loadLevel == 2 ? 3 : 2)) != 0) continue;
+            if (!loginBodyFire && adaptiveStride > 1 && !IsEssentialParticle(o) && (i % adaptiveStride) != 0)
 			{
 				if (sampleParticlePass)
 					++profileAdaptiveSkipped;
-				continue;
-			}
-
-			// Nao envia para a GPU particulas totalmente fora da camera. O raio
-			// conservador preserva efeitos grandes que encostam na tela.
-			// Efeitos de skills maiores podem ultrapassar o raio curto do
-			// culling, fazendo a magia desaparecer antes de sair da tela.
-			if (SceneFlag == MAIN_SCENE && !TestFrustrum(o->Position, 800.0f))
-			{
-				if (sampleParticlePass)
-					++profileFrustumSkipped;
 				continue;
 			}
 
@@ -9825,6 +9911,18 @@ void RenderParticles(BYTE byRenderOneMore)
 				if (o->Position[2] <= 300.f)
 					continue;
 			}
+
+			// Nao envia para a GPU particulas totalmente fora da camera. O raio
+			// conservador preserva efeitos grandes que encostam na tela.
+			// Efeitos de skills maiores podem ultrapassar o raio curto do
+			// culling, fazendo a magia desaparecer antes de sair da tela.
+			if (SceneFlag == MAIN_SCENE && !TestFrustrum(o->Position, 800.0f))
+			{
+				if (sampleParticlePass)
+					++profileFrustumSkipped;
+				continue;
+			}
+
 			if (sampleParticlePass)
 				++profileRendered;
 
@@ -9835,8 +9933,10 @@ void RenderParticles(BYTE byRenderOneMore)
 				o->Target->Live && o->Target->Kind == KIND_PLAYER
 				? SkillVisualColor::ParticlePalette(o->Type) : -1;
 			SkillVisualColor::ScopedColor vividColor(o->Light, palette);
-			float Width = pBitmap->Width * o->Scale;
-			float Height = pBitmap->Height * o->Scale;
+			vec3_t visualPosition;
+			const float visualScale = InterpolateParticleVisual(i, *o, visualPosition);
+			float Width = pBitmap->Width * visualScale;
+			float Height = pBitmap->Height * visualScale;
 			if (waterParticleQuality > 0 &&
 				(o->Type == BITMAP_WATERFALL_1 || o->Type == BITMAP_WATERFALL_2 ||
 				 o->Type == BITMAP_WATERFALL_3 || o->Type == BITMAP_WATERFALL_4 ||
@@ -9872,33 +9972,38 @@ void RenderParticles(BYTE byRenderOneMore)
 			switch (o->Type)
 			{
 			case BITMAP_WATERFALL_1:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 
 			case BITMAP_BUBBLE:
 				Frame = o->Frame % 9;
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, 0.f, Frame % 3 * 0.25f + 0.005f, Frame / 3 * 0.25f + 0.005f, 0.25f - 0.01f, 0.25f - 0.01f);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, 0.f, Frame % 3 * 0.25f + 0.005f, Frame / 3 * 0.25f + 0.005f, 0.25f - 0.01f, 0.25f - 0.01f);
 				break;
 			case BITMAP_SPOT_WATER:
-				RenderSprite(o->TexType, o->Position, Width, Height * 0.125, o->Light, o->Angle[0], 0.f, o->Frame % 8 * 0.125f, 1.f, 0.125f);
+				RenderSprite(o->TexType, visualPosition, Width, Height * 0.125, o->Light, o->Angle[0], 0.f, o->Frame % 8 * 0.125f, 1.f, 0.125f);
 				break;
 
 			case BITMAP_SPARK + 2:
 				if (o->SubType == 0 || o->SubType == 2 || o->SubType == 3)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, 0.f, o->Frame % 2 * 0.5f, o->Frame / 2 * 0.5f, 0.5f, 0.5f);
+					renderAtlas(*o, visualPosition, Width, Height, o->Light, 0.f,
+						(16.f - o->LifeTime._runvalue) / 4.f, 2, 2, 0.f, pBitmap->Components == 3);
 				}
 				break;
 
 			case BITMAP_EXPLOTION_MONO:
 			case BITMAP_EXPLOTION:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, 0.f, o->Frame % 4 * 0.25f + 0.005f, o->Frame / 4 * 0.25f + 0.005f, 0.25f - 0.01f, 0.25f - 0.01f);
+				renderAtlas(*o, visualPosition, Width, Height, o->Light, 0.f,
+					o->SubType == 2 ? (20.f - fmaxf(1.f, float(o->LifeTime._runvalue) - 10.f)) * .5f : (20.f - o->LifeTime._runvalue) / 2.f,
+					4, 4, .005f, pBitmap->Components == 3);
 				break;
 			case BITMAP_EXPLOTION + 1:
-				RenderSprite(o->TexType, o->Position, Width * 0.25f, Height, o->Light, o->Angle[0], o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
+				renderAtlas(*o, visualPosition, Width * 0.25f, Height, o->Light, o->Angle[0],
+					(12.f - o->LifeTime._runvalue) / 3.f, 4, 1, 0.f, pBitmap->Components == 3);
 				break;
 			case BITMAP_SUMMON_SAHAMUTT_EXPLOSION:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, 0.f, o->Frame % 4 * 0.25f + 0.005f, o->Frame / 4 * 0.25f + 0.005f, 0.25f - 0.01f, 0.25f - 0.01f);
+				renderAtlas(*o, visualPosition, Width, Height, o->Light, 0.f,
+					16.f - o->LifeTime._runvalue, 4, 4, .005f, pBitmap->Components == 3);
 				break;
 			case BITMAP_CLUD64:
 			{
@@ -9907,7 +10012,7 @@ void RenderParticles(BYTE byRenderOneMore)
 					EnableAlphaBlendMinus();
 				}
 
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 			}
 			break;
 			case BITMAP_TORCH_FIRE:
@@ -9917,7 +10022,7 @@ void RenderParticles(BYTE byRenderOneMore)
 				EnableAlphaBlend();
 				const int fireQuality = GetEffectiveFireQuality();
 				const LegacyFireVisualSettings& fireSettings = GetLegacyFireVisualSettings();
-				const float phase = WorldTime * 0.0105f + o->Position[0] * 0.0027f + o->Position[1] * 0.0019f + (float)i * 0.31f;
+				const float phase = WorldTime * 0.0105f + visualPosition[0] * 0.0027f + visualPosition[1] * 0.0019f + (float)i * 0.31f;
 				const float wave = sinf(phase) * 0.68f + sinf(phase * 1.73f + 1.17f) * 0.32f;
 				const float brightness = 1.0f + wave * fireSettings.FlickerAmount;
 				float fireWidth = Width;
@@ -9932,14 +10037,14 @@ void RenderParticles(BYTE byRenderOneMore)
 				Vector(0.72f * fireSettings.OuterStrength, 0.22f * fireSettings.OuterStrength,
 					0.045f * fireSettings.OuterStrength, outerLight);
 				vec3_t outerPos;
-				VectorCopy(o->Position, outerPos);
+				VectorCopy(visualPosition, outerPos);
 				outerPos[0] += wave * fireWidth * 0.018f;
 				RenderSprite(o->Type, outerPos, fireWidth * 1.08f, fireHeight * 1.04f, outerLight, o->Rotation);
 
 				vec3_t bodyLight;
 				Vector(o->Light[0] * brightness * 0.86f, o->Light[1] * brightness * 0.80f,
 					o->Light[2] * brightness * 0.70f, bodyLight);
-				RenderSprite(o->Type, o->Position, fireWidth * 0.92f, fireHeight, bodyLight, o->Rotation);
+				RenderSprite(o->Type, visualPosition, fireWidth * 0.92f, fireHeight, bodyLight, o->Rotation);
 
 				if (fireQuality >= 1)
 				{
@@ -9947,7 +10052,7 @@ void RenderParticles(BYTE byRenderOneMore)
 					const float corePulse = (0.90f + wave * 0.07f) * fireSettings.CoreStrength;
 					Vector(1.00f * corePulse, 0.72f * corePulse, 0.24f * corePulse, coreLight);
 					vec3_t corePos;
-					VectorCopy(o->Position, corePos);
+					VectorCopy(visualPosition, corePos);
 					corePos[0] -= wave * fireWidth * 0.025f;
 					corePos[2] -= fireHeight * 0.055f;
 					RenderSprite(o->Type, corePos, fireWidth * 0.46f, fireHeight * 0.70f, coreLight, o->Rotation);
@@ -9958,25 +10063,25 @@ void RenderParticles(BYTE byRenderOneMore)
 					vec3_t glowLight;
 					const float glowPulse = 0.72f + wave * 0.08f;
 					Vector(0.78f * glowPulse, 0.25f * glowPulse, 0.045f * glowPulse, glowLight);
-					RenderSprite(BITMAP_LIGHT, o->Position, fireHeight * 0.26f, fireHeight * 0.26f, glowLight, 0.f);
+					RenderSprite(BITMAP_LIGHT, visualPosition, fireHeight * 0.26f, fireHeight * 0.26f, glowLight, 0.f);
 				}
 			}
 			break;
 			case BITMAP_GHOST_CLOUD1:
 			case BITMAP_GHOST_CLOUD2:
 			{
-				RenderSprite(o->Type, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->Type, visualPosition, Width, Height, o->Light, o->Rotation);
 			}
 			break;
 			case BITMAP_LIGHT + 3:
 			{
-				RenderSprite(o->Type, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->Type, visualPosition, Width, Height, o->Light, o->Rotation);
 			}
 			break;
 			case BITMAP_TWINTAIL_WATER:
 			{
 				EnableAlphaBlend();
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 			}
 			break;
 			case BITMAP_SMOKE:
@@ -9986,17 +10091,17 @@ void RenderParticles(BYTE byRenderOneMore)
 					EnableAlphaBlendMinus();
 				if (o->SubType == 6)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light);
 				}
 				else
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				break;
 			case BITMAP_SMOKE + 1:
 			case BITMAP_SMOKE + 4:
 				EnableAlphaBlend3();
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_ADV_SMOKE + 1:
 				if (o->SubType == 2)
@@ -10004,14 +10109,14 @@ void RenderParticles(BYTE byRenderOneMore)
 					EndSpriteArrayBatch();
 					glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
 					EnableAlphaBlend3();
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 					glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 					BeginSpriteArrayBatch();
 				}
 				else
 				{
 					EnableAlphaBlend3();
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				break;
 			case BITMAP_SMOKE + 3:
@@ -10023,23 +10128,23 @@ void RenderParticles(BYTE byRenderOneMore)
 				{
 					EnableAlphaBlend3();
 				}
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_LIGHTNING:
-				RenderSprite(o->TexType, o->Position, Width * 0.25f, Height, o->Light, o->Angle[0], o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
+				RenderSprite(o->TexType, visualPosition, Width * 0.25f, Height, o->Light, o->Angle[0], o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
 				break;
 			case BITMAP_BLOOD + 1:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, 0.f, o->Frame % 2 * 0.5f, o->Frame / 2 * 0.5f, 0.5f, 0.5f);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, 0.f, o->Frame % 2 * 0.5f, o->Frame / 2 * 0.5f, 0.5f, 0.5f);
 				break;
 			case BITMAP_CHROME_ENERGY2:
-				RenderSprite(o->TexType, o->Position, Width * 0.25f, Height, o->Light, o->Rotation, o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
+				RenderSprite(o->TexType, visualPosition, Width * 0.25f, Height, o->Light, o->Rotation, o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
 				break;
 			case BITMAP_FIRE_CURSEDLICH:
 			case BITMAP_FIRE_HIK2_MONO:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_LEAF_TOTEMGOLEM:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
             case BITMAP_SCENE_FLAME:
             {
@@ -10049,7 +10154,8 @@ void RenderParticles(BYTE byRenderOneMore)
                 const float wave=sinf(phase)*.65f+sinf(phase*1.63f)*.35f;
                 const float fade=fminf(1.f,fminf(o->Alpha*.5f,static_cast<float>(o->LifeTime._runvalue)/3.f));
                 vec3_t light;
-                const float energy=fade*(.86f+wave*.055f);
+                // Several short-lived scene flames overlap; preserve detail instead of whitening the core.
+                const float energy=fade*(.86f+wave*.055f)*(gMapManager->currentMap==WD_4LOSTTOWER?.32f:1.f);
                 Vector(energy,energy,energy,light);
                 // Flush existing sprites before changing program, then resume batching.
                 EndSpriteArrayBatch();
@@ -10074,6 +10180,8 @@ void RenderParticles(BYTE byRenderOneMore)
 				float fireHeight = Height;
 				const float phase = WorldTime * 0.0110f + (float)i * 1.731f + (float)o->SubType * 0.47f;
 				const float wave = sinf(phase) * 0.66f + sinf(phase * 1.81f + 0.77f) * 0.34f;
+				const float fireFrame = o->SubType == 16 ? 3.f - o->LifeTime._runvalue
+					: (23.f - o->LifeTime._runvalue) / 6.f;
 
 				if (fireQuality > 0)
 				{
@@ -10096,25 +10204,25 @@ void RenderParticles(BYTE byRenderOneMore)
 				if (o->SubType == 17 || o->SubType == 5 || o->SubType == 7 || o->SubType == 8 ||
 					o->SubType == 11 || o->SubType == 12 || o->SubType == 13)
 				{
-					RenderSprite(o->TexType, o->Position, fireWidth * 0.25f, fireHeight, fireLight,
-						o->Rotation, o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
+					renderAtlas(*o, visualPosition, fireWidth * 0.25f, fireHeight, fireLight, o->Rotation,
+						fireFrame, 4, 1, 0.f, pBitmap->Components == 3);
 				}
 #ifdef PBG_ADD_NEWCHAR_MONK_SKILL
 				else if (o->SubType == 18)
 				{
 					EnableAlphaBlend3();
-					RenderSprite(o->TexType, o->Position, fireWidth, fireHeight, fireLight, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, fireWidth, fireHeight, fireLight, o->Rotation);
 					EnableAlphaBlend();
 				}
 #endif //PBG_ADD_NEWCHAR_MONK_SKILL
 				else if (o->SubType == 14 || o->SubType == 15)
 				{
-					RenderSprite(o->TexType, o->Position, fireWidth, fireHeight, fireLight, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, fireWidth, fireHeight, fireLight, o->Rotation);
 				}
 				else
 				{
-					RenderSprite(o->TexType, o->Position, fireWidth * 0.25f, fireHeight, fireLight,
-						o->Angle[0], o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
+					renderAtlas(*o, visualPosition, fireWidth * 0.25f, fireHeight, fireLight, o->Angle[0],
+						fireFrame, 4, 1, 0.f, pBitmap->Components == 3);
 				}
 
 				if (warmFire && fireQuality >= 1)
@@ -10125,14 +10233,14 @@ void RenderParticles(BYTE byRenderOneMore)
 					const float coreW = fireWidth * 0.56f;
 					const float coreH = fireHeight * 0.78f;
 					vec3_t corePos;
-					VectorCopy(o->Position, corePos);
+					VectorCopy(visualPosition, corePos);
 					corePos[0] -= wave * fireWidth * 0.018f;
 					corePos[2] -= fireHeight * 0.035f;
 					if (o->SubType == 17 || o->SubType == 5 || o->SubType == 7 || o->SubType == 8 ||
 						o->SubType == 11 || o->SubType == 12 || o->SubType == 13)
 					{
-						RenderSprite(o->TexType, corePos, coreW * 0.25f, coreH, coreLight,
-							o->Rotation, o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
+						renderAtlas(*o, corePos, coreW * 0.25f, coreH, coreLight, o->Rotation,
+							fireFrame, 4, 1, 0.f, pBitmap->Components == 3);
 					}
 					else if (o->SubType == 14 || o->SubType == 15 || o->SubType == 18)
 					{
@@ -10140,8 +10248,8 @@ void RenderParticles(BYTE byRenderOneMore)
 					}
 					else
 					{
-						RenderSprite(o->TexType, corePos, coreW * 0.25f, coreH, coreLight,
-							o->Angle[0], o->Frame % 4 * 0.25f, 0.f, 0.25f, 1.f);
+						renderAtlas(*o, corePos, coreW * 0.25f, coreH, coreLight, o->Angle[0],
+							fireFrame, 4, 1, 0.f, pBitmap->Components == 3);
 					}
 				}
 
@@ -10153,7 +10261,7 @@ void RenderParticles(BYTE byRenderOneMore)
 						Vector(0.78f * glowPulse, 0.24f * glowPulse, 0.045f * glowPulse, glowLight);
 					else
 						Vector(fireLight[0] * 0.45f, fireLight[1] * 0.45f, fireLight[2] * 0.45f, glowLight);
-					RenderSprite(BITMAP_LIGHT, o->Position, fireHeight * 0.28f, fireHeight * 0.28f, glowLight, 0.f);
+					RenderSprite(BITMAP_LIGHT, visualPosition, fireHeight * 0.28f, fireHeight * 0.28f, glowLight, 0.f);
 				}
 			}
 			break;
@@ -10170,7 +10278,7 @@ void RenderParticles(BYTE byRenderOneMore)
 				{
 					for (int k = 0; k < 3; ++k)
 					{
-						Position[k] = o->Position[k] - (float)j * o->Velocity[k] * 0.1f;
+						Position[k] = visualPosition[k] - (float)j * o->Velocity[k] * 0.1f;
 						Light[k] = (float)(min(iCount - j, 10)) *
 							(o->Light[(k + iColor) % 3] * (10 - iColorChange) +
 								o->Light[(k + iColor + 1) % 3] * iColorChange) *
@@ -10187,35 +10295,35 @@ void RenderParticles(BYTE byRenderOneMore)
 					Width = pBitmap->Width * 0.5f * o->Scale;
 					Height = pBitmap->Height * 0.4f;
 
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				else if (o->SubType != 4)
 				{
 					if (o->LifeTime != 60)
-						RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+						RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				else
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				break;
 			case BITMAP_FLARE_BLUE:
 				if (o->SubType == 0)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				else if (o->SubType == 1)
 				{
 					BITMAP_t* pBitmap = Bitmaps.GetTexture(o->TexType);
 					Width = pBitmap->Width * 0.2f * o->Scale;
 					Height = pBitmap->Height * 0.3f;
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				break;
 			case BITMAP_FLARE + 1:
 				if (o->SubType == 0)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				break;
 			case BITMAP_LIGHT + 2:
@@ -10223,10 +10331,10 @@ void RenderParticles(BYTE byRenderOneMore)
 				{
 					EnableAlphaBlendMinus();
 				}
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_MAGIC + 1:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_CLOUD:
 				switch (o->SubType)
@@ -10258,44 +10366,44 @@ void RenderParticles(BYTE byRenderOneMore)
 					Light[0] = o->Light[0] * o->Alpha;
 					Light[1] = o->Light[1] * o->Alpha;
 					Light[2] = o->Light[2] * o->Alpha;
-					RenderSprite(o->TexType, o->Position, Width, Height, Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, Light, o->Rotation);
 				}
 				else if (o->SubType == 17)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				else if (o->SubType == 18)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				else if (o->SubType == 19)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				else
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_SPARK:
 				if (o->SubType == 10)
 					EnableAlphaBlendMinus();
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_FLAME:
 				if (o->SubType == 11)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				else
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				}
 				break;
 			case BITMAP_CURSEDTEMPLE_EFFECT_MASKER:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_SHINY + 6:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
-				RenderSprite(BITMAP_LIGHT, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
+				RenderSprite(BITMAP_LIGHT, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			case BITMAP_SMOKELINE2:
 			{
@@ -10303,23 +10411,23 @@ void RenderParticles(BYTE byRenderOneMore)
 				{
 					EnableAlphaBlendMinus();
 				}
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 			}break;
 			case BITMAP_SBUMB:
 			{
-				RenderSprite(o->TexType, o->Position, Width * 0.25f, Height, o->Light, 0.0f, o->Frame % 4 * 0.25f + 0.005f, 0.0f, 0.25f - 0.01f, 1.0f);
+				RenderSprite(o->TexType, visualPosition, Width * 0.25f, Height, o->Light, 0.0f, o->Frame % 4 * 0.25f + 0.005f, 0.0f, 0.25f - 0.01f, 1.0f);
 			}
 			break;
 			case BITMAP_DAMAGE1:
 			{
 				VectorScale(o->Light, 2.0f, o->Light);
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 			}
 			break;
 			case BITMAP_SWORD_EFFECT_MONO:
 			{
 				vec3_t vPos;
-				VectorCopy(o->Position, vPos);
+				VectorCopy(visualPosition, vPos);
 				vPos[2] += (timepow(31.0f) * o->Scale);
 				RenderSprite(o->TexType, vPos, Width * 0.9f, Height * 1.1f, o->Light, o->Rotation);
 			}
@@ -10329,7 +10437,7 @@ void RenderParticles(BYTE byRenderOneMore)
 				vec3_t vLight;
 				VectorCopy(o->Light, vLight);
 				VectorScale(vLight, 1.4f, vLight);
-				RenderSprite(o->TexType, o->Position, Width, Height, vLight, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, vLight, o->Rotation);
 			}
 			break;
 			case BITMAP_TRUE_FIRE:
@@ -10338,7 +10446,7 @@ void RenderParticles(BYTE byRenderOneMore)
 				const int fireQuality = GetEffectiveFireQuality();
 				if (fireQuality <= 0)
 				{
-					RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+					RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 					break;
 				}
 				const LegacyFireVisualSettings& fireSettings = GetLegacyFireVisualSettings();
@@ -10354,24 +10462,24 @@ void RenderParticles(BYTE byRenderOneMore)
 				vec3_t outerLight;
 				Vector(0.68f * fireSettings.OuterStrength, 0.20f * fireSettings.OuterStrength,
 					0.04f * fireSettings.OuterStrength, outerLight);
-				RenderSprite(o->TexType, o->Position, fireWidth * 1.06f, fireHeight * 1.04f, outerLight, o->Rotation);
-				RenderSprite(o->TexType, o->Position, fireWidth, fireHeight, bodyLight, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, fireWidth * 1.06f, fireHeight * 1.04f, outerLight, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, fireWidth, fireHeight, bodyLight, o->Rotation);
 
 				vec3_t coreLight;
 				const float corePulse = (0.90f + wave * 0.06f) * fireSettings.CoreStrength;
 				Vector(1.0f * corePulse, 0.72f * corePulse, 0.23f * corePulse, coreLight);
-				RenderSprite(o->TexType, o->Position, fireWidth * 0.48f, fireHeight * 0.72f, coreLight, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, fireWidth * 0.48f, fireHeight * 0.72f, coreLight, o->Rotation);
 
 				if (fireQuality >= 2 && IsFireGlowNearHero(o) && ((i + o->SubType) & 3) == 0)
 				{
 					vec3_t glowLight;
 					Vector(0.76f, 0.23f, 0.04f, glowLight);
-					RenderSprite(BITMAP_LIGHT, o->Position, fireHeight * 0.26f, fireHeight * 0.26f, glowLight, 0.f);
+					RenderSprite(BITMAP_LIGHT, visualPosition, fireHeight * 0.26f, fireHeight * 0.26f, glowLight, 0.f);
 				}
 			}
 			break;
 			default:
-				RenderSprite(o->TexType, o->Position, Width, Height, o->Light, o->Rotation);
+				RenderSprite(o->TexType, visualPosition, Width, Height, o->Light, o->Rotation);
 				break;
 			}
 		}

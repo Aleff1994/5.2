@@ -3,15 +3,30 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "SkillEffectTextures.h"
 #include <turbojpeg.h>
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 #include <gli/gli.hpp>
 
 #include "GlobalBitmap.h"
+#include "GroundItemContrast.h"
 #include "ZzzOpenglUtil.h"
 #include "./Utilities/Log/ErrorReport.h"
 #include "./Utilities/Log/muConsoleDebug.h"
+
+namespace
+{
+	// Indexed textures used by the singleton Bitmaps renderer. The map
+	// remains the owner and handles IDs outside the legacy 16-bit range.
+	constexpr GLuint DirectTextureCount = 65536;
+	BITMAP_t* directTextures[DirectTextureCount] = {};
+	bool IsDedicatedSkillTexture(GLuint index)
+	{
+		return index == BITMAP_EVIL_SPIRIT_BLACK_TRAIL ||
+			index == BITMAP_EVIL_SPIRIT_BLACK_HEAD;
+	}
+}
 
 CBitmapCache::CBitmapCache()
 {
@@ -435,8 +450,11 @@ void CGlobalBitmap::UnloadImage(GLuint uiBitmapIndex, bool bForce)
 			m_dwUsedTextureMemory -= (DWORD)(pBitmap->Width * pBitmap->Height * pBitmap->Components);
 
 			pBitmap->Buffer.clear();
-			removeByFullPath(pBitmap->FileName);
+			if (!IsDedicatedSkillTexture(uiBitmapIndex))
+				removeByFullPath(pBitmap->FileName);
 
+			if (uiBitmapIndex < DirectTextureCount)
+				directTextures[uiBitmapIndex] = nullptr;
 			delete pBitmap;
 			m_mapBitmap.erase(mi);
 
@@ -450,6 +468,7 @@ void CGlobalBitmap::UnloadImage(GLuint uiBitmapIndex, bool bForce)
 }
 void CGlobalBitmap::UnloadAllImages()
 {
+	std::fill_n(directTextures, DirectTextureCount, nullptr);
 	type_bitmap_map::iterator mi = m_mapBitmap.begin();
 	for (; mi != m_mapBitmap.end(); mi++)
 	{
@@ -467,6 +486,11 @@ void CGlobalBitmap::UnloadAllImages()
 
 BITMAP_t* CGlobalBitmap::GetTexture(GLuint uiBitmapIndex)
 {
+	if (uiBitmapIndex < DirectTextureCount)
+	{
+		if (BITMAP_t* bitmap = directTextures[uiBitmapIndex])
+			return bitmap;
+	}
 	BITMAP_t* pBitmap = NULL;
 	if (false == m_BitmapCache.Find(uiBitmapIndex, &pBitmap))
 	{
@@ -565,14 +589,178 @@ GLuint CGlobalBitmap::GenerateTextureIndex()
 
 GLuint CGlobalBitmap::FindAvailableTextureIndex(GLuint uiSeed)
 {
-	if (m_uiAlternate > 0)
+	// These fixed head-bars and monster icons are loaded after player models.
+	// Reserve their IDs even before the HUD is initialized.
+	constexpr GLuint headHudFirst = 35601;
+	constexpr GLuint headHudLast = 35612;
+	for (GLuint index = uiSeed + 1; index < BITMAP_NONAMED_TEXTURES_END; ++index)
 	{
-		type_index_list::iterator li = std::find(m_listNonamedIndex.begin(), m_listNonamedIndex.end(), uiSeed + 1);
-		if (li != m_listNonamedIndex.end())
-			return FindAvailableTextureIndex(uiSeed + 1);
+		if (index >= headHudFirst && index <= headHudLast)
+		{
+			index = headHudLast;
+			continue;
+		}
+		if (m_mapBitmap.find(index) == m_mapBitmap.end())
+			return index;
 	}
-	return uiSeed + 1;
+	return BITMAP_NONAMED_TEXTURES_END;
 }
+
+namespace
+{
+	bool UsesMaterialDetail(const std::string& filename)
+	{
+		size_t componentStart = 0;
+		bool assetRoot = true;
+		while (componentStart < filename.size())
+		{
+			const size_t componentEnd = filename.find_first_of("/\\", componentStart);
+			if (componentEnd == std::string::npos) break;
+			const std::string component = filename.substr(componentStart, componentEnd - componentStart);
+			if (assetRoot && (_stricmp(component.c_str(), "Monster") == 0 ||
+				_stricmp(component.c_str(), "Player") == 0 ||
+				_stricmp(component.c_str(), "Item") == 0)) return true;
+			assetRoot = _stricmp(component.c_str(), "Data") == 0;
+			componentStart = componentEnd + 1;
+		}
+		const size_t separator = filename.find_last_of("/\\");
+		const char* name = filename.c_str() + (separator == std::string::npos ? 0 : separator + 1);
+		const char* assets[] = {
+			"bridge_01.ozj", "tile_ston01.ozj", "c_wall04.ozj", "tilerock01.ozj",
+			"Spider001_Lilito.OZJ", "big_spider.OZJ", "K_LightPlateHQ.ozj"
+		};
+		for (const char* asset : assets)
+			if (_stricmp(name, asset) == 0) return true;
+		return false;
+	}
+
+	void EnhanceMaterialDetail(BYTE* rgb, int width, int height, int channels, bool repeat)
+	{
+		if (width < 7 || height < 7 || (channels != 3 && channels != 4)) return;
+		std::vector<int> luminance(width * height);
+		for (size_t i = 0; i < luminance.size(); ++i)
+			luminance[i] = (rgb[i * channels] * 77 + rgb[i * channels + 1] * 150 + rgb[i * channels + 2] * 29) / 256;
+		for (int y = 0; y < height; ++y)
+		{
+			for (int x = 0; x < width; ++x)
+			{
+				const int index = y * width + x;
+				if (channels == 4 && rgb[index * channels + 3] < 240) continue;
+				const int center = luminance[index];
+				int sum = 0;
+				for (int offset : { -3, -1, 1, 3 })
+				{
+					const int sx = repeat ? (x + offset + width) % width : std::max(0, std::min(width - 1, x + offset));
+					const int sy = repeat ? (y + offset + height) % height : std::max(0, std::min(height - 1, y + offset));
+					const int horizontal = y * width + sx;
+					const int vertical = sy * width + x;
+					sum += channels == 4 && rgb[horizontal * channels + 3] < 240 ? center : luminance[horizontal];
+					sum += channels == 4 && rgb[vertical * channels + 3] < 240 ? center : luminance[vertical];
+				}
+				const int edge = center - sum / 8;
+				const int detail = abs(edge) > 3 ? std::max(-18, std::min(18, edge * 5 / 4)) : 0;
+				for (int channel = 0; channel < 3; ++channel)
+				rgb[index * channels + channel] = (BYTE)std::max(0, std::min(255, rgb[index * channels + channel] + detail));
+			}
+		}
+	}
+
+	enum class SkillTextureKind
+	{
+		None,
+		Material,
+		Effect
+	};
+
+	SkillTextureKind SkillTextureKindFor(const std::string& filename)
+	{
+		std::string path = filename;
+		std::replace(path.begin(), path.end(), '/', '\\');
+		const char* relative = path.c_str();
+		if (_strnicmp(relative, "Data\\", 5) == 0)
+			relative += 5;
+		if (_strnicmp(relative, "Skill\\", 6) == 0)
+			return SkillTextureKind::Material;
+		if (_strnicmp(relative, "Effect\\", 7) != 0)
+			return SkillTextureKind::None;
+
+		// Only opt shared Effect assets in when they are combat materials.
+		const char* name = strrchr(relative, '\\') + 1;
+		const char* const combatTextures[] = {
+			"arrow", "blizzard", "bolt", "combo", "dark", "energy",
+			"explosion", "explotion", "fire", "flame", "flare", "holy",
+			"ice", "impact", "impack", "joint", "laser", "lightning",
+			"magic", "meteor", "motion_blur", "nskill.", "poison",
+			"shockwave", "spark", "spell", "spirit", "sword", "thunder",
+			"wind", "waterwave"
+		};
+		for (const char* prefix : combatTextures)
+			if (_strnicmp(name, prefix, strlen(prefix)) == 0)
+				return SkillTextureKind::Effect;
+		return SkillTextureKind::None;
+	}
+
+	void EnhanceSkillTexture(BYTE* pixels, int width, int height, int channels, bool repeat, SkillTextureKind kind)
+	{
+		if (width < 3 || height < 3 || (channels != 3 && channels != 4))
+			return;
+
+		// Measure the source once so adjacent pixels always use the original data.
+		std::vector<BYTE> peak(static_cast<size_t>(width) * height);
+		for (size_t i = 0; i < peak.size(); ++i)
+		{
+			const BYTE* pixel = pixels + i * channels;
+			peak[i] = std::max(pixel[0], std::max(pixel[1], pixel[2]));
+		}
+
+		const int detailDivisor = kind == SkillTextureKind::Effect ? 12 : 10;
+		const auto sample = [repeat](int coordinate, int size)
+		{
+			if (coordinate < 0) return repeat ? coordinate + size : 0;
+			if (coordinate >= size) return repeat ? coordinate - size : size - 1;
+			return coordinate;
+		};
+		for (int y = 0; y < height; ++y)
+		{
+			const int row = y * width;
+			const int above = sample(y - 1, height) * width;
+			const int below = sample(y + 1, height) * width;
+			const int farAbove = sample(y - 2, height) * width;
+			const int farBelow = sample(y + 2, height) * width;
+			for (int x = 0; x < width; ++x)
+			{
+				const int center = peak[row + x];
+				BYTE* pixel = pixels + static_cast<size_t>(row + x) * channels;
+				if (center == 0 || (channels == 4 && pixel[3] == 0))
+					continue;
+
+				const int fine = 4 * center - peak[row + sample(x - 1, width)] - peak[row + sample(x + 1, width)]
+					- peak[above + x] - peak[below + x];
+				const int medium = 4 * center - peak[row + sample(x - 2, width)] - peak[row + sample(x + 2, width)]
+					- peak[farAbove + x] - peak[farBelow + x];
+				// Prefer features that survive at both scales over isolated JPEG noise.
+				const int detail = std::clamp((fine + 2 * medium) / (2 * detailDivisor), -17, 17);
+				const int tone = center * (255 - center) * (center - 80) / 170000;
+				// Protect dark additive masks and keep the existing RGBA coverage.
+				const int alpha = channels == 4 ? pixel[3] : 255;
+				const int change = (detail + tone) * (std::min)(center, 32) * alpha / (32 * 255);
+				const int level = std::clamp(center + change, 0, 255);
+				for (int channel = 0; channel < 3; ++channel)
+					pixel[channel] = static_cast<BYTE>((pixel[channel] * level + center / 2) / center);
+			}
+		}
+	}
+
+	void ApplyTextureDetail(const std::string& filename, BYTE* pixels, int width, int height, int channels, bool repeat)
+	{
+		const SkillTextureKind skill = SkillTextureKindFor(filename);
+		if (skill != SkillTextureKind::None)
+			EnhanceSkillTexture(pixels, width, height, channels, repeat, skill);
+		else if (UsesMaterialDetail(filename))
+			EnhanceMaterialDetail(pixels, width, height, channels, repeat);
+	}
+}
+
 
 bool CGlobalBitmap::OpenJpeg(GLuint uiBitmapIndex, const std::string& filename, GLuint uiFilter, GLuint uiWrapMode)
 {
@@ -632,6 +820,42 @@ bool CGlobalBitmap::OpenJpeg(GLuint uiBitmapIndex, const std::string& filename, 
 
 	tjDestroy(jpegDecompressor);
 
+	ApplyTextureDetail(filename_ozj, imageData.data(), jpegwidth, jpegheight, 3, uiWrapMode == GL_REPEAT);
+
+	// Prepare dedicated copies while the JPEG is still in CPU memory.
+	if (uiBitmapIndex == BITMAP_EVIL_SPIRIT_BLACK_TRAIL || uiBitmapIndex == BITMAP_EVIL_SPIRIT_BLACK_HEAD)
+	{
+		for (size_t i = 0; i < imageData.size(); i += 3)
+		{
+			const BYTE mask = std::max(imageData[i], std::max(imageData[i + 1], imageData[i + 2]));
+			imageData[i] = imageData[i + 1] = imageData[i + 2] = mask;
+		}
+	}
+	else if ((uiBitmapIndex == BITMAP_EXPLOTION || uiBitmapIndex == BITMAP_EXPLOTION_MONO) && jpegwidth % 4 == 0 && jpegheight % 4 == 0)
+	{
+		const int cellWidth = jpegwidth / 4;
+		const int cellHeight = jpegheight / 4;
+		// Discard the rectangular corners in each original atlas cell. A
+		// radial falloff keeps the flash round when multiple cells overlap.
+		constexpr float innerRadiusSquared = .42f;
+		constexpr float outerRadiusSquared = .88f;
+		for (int y = 0; y < jpegheight; ++y)
+		{
+			const float v = 2.f * (y % cellHeight + .5f) / cellHeight - 1.f;
+			for (int x = 0; x < jpegwidth; ++x)
+			{
+				const float u = 2.f * (x % cellWidth + .5f) / cellWidth - 1.f;
+				const float radiusSquared = u * u + v * v;
+				const float t = std::clamp((outerRadiusSquared - radiusSquared) /
+					(outerRadiusSquared - innerRadiusSquared), 0.f, 1.f);
+				const float fade = t * t * (3.f - 2.f * t);
+				const size_t offset = (static_cast<size_t>(y) * jpegwidth + x) * 3;
+				for (int channel = 0; channel < 3; ++channel)
+					imageData[offset + channel] = static_cast<BYTE>(imageData[offset + channel] * fade);
+			}
+		}
+	}
+
 	int channels_in_file = 3;
 
 	int textureWidth = leftoverSize(jpegwidth);
@@ -676,11 +900,19 @@ bool CGlobalBitmap::OpenJpeg(GLuint uiBitmapIndex, const std::string& filename, 
 		std::copy(imageData.begin(), imageData.end(), textbuff);
 	}
 
+    if (uiBitmapIndex >= BITMAP_MAPTILE && uiBitmapIndex < BITMAP_MAPTILE_END)
+        GroundItemContrast::Remember(uiBitmapIndex - BITMAP_MAPTILE, textbuff, textureBufferSize,
+            textureWidth, jpegwidth, jpegheight, channels_in_file);
+
 	this->CreateMipmappedTexture(&pNewBitmap->TextureNumber, channels_in_file, textureWidth, textureHeight, textbuff, uiFilter, uiWrapMode);
 
-	m_mapBitmap.insert(type_bitmap_map::value_type(uiBitmapIndex, pNewBitmap));
+	const auto entry = m_mapBitmap.emplace(uiBitmapIndex, pNewBitmap);
+	if (uiBitmapIndex < DirectTextureCount)
+		directTextures[uiBitmapIndex] = entry.first->second;
 
-	m_BitmapName.push_back(std::pair<std::string, GLuint>(pNewBitmap->FileName, uiBitmapIndex));
+	// Texture aliases are accessible only by their explicit IDs.
+	if (!IsDedicatedSkillTexture(uiBitmapIndex))
+		m_BitmapName.push_back(std::pair<std::string, GLuint>(pNewBitmap->FileName, uiBitmapIndex));
 
 	if (uiBitmapIndex != BITMAP_INTERFACE_MAP && uiBitmapIndex != BITMAP_GUILD && uiBitmapIndex != BITMAP_FONT)
 	{
@@ -734,6 +966,8 @@ bool CGlobalBitmap::OpenTga(GLuint uiBitmapIndex, const std::string& filename, G
 		return false;
 	}
 
+	ApplyTextureDetail(filename_ozt, imageData, tgawidth, tgaheight, channels_in_file, uiWrapMode == GL_REPEAT);
+
 	int textureWidth = leftoverSize(tgawidth);
 
 	int textureHeight = leftoverSize(tgaheight);
@@ -778,9 +1012,15 @@ bool CGlobalBitmap::OpenTga(GLuint uiBitmapIndex, const std::string& filename, G
 		std::copy(imageData, imageData + textureBufferSize, textbuff);
 	}
 
+    if (uiBitmapIndex >= BITMAP_MAPTILE && uiBitmapIndex < BITMAP_MAPTILE_END)
+        GroundItemContrast::Remember(uiBitmapIndex - BITMAP_MAPTILE, textbuff, textureBufferSize,
+            textureWidth, tgawidth, tgaheight, channels_in_file);
+
 	this->CreateMipmappedTexture(&pNewBitmap->TextureNumber, channels_in_file, textureWidth, textureHeight, textbuff, uiFilter, uiWrapMode);
 
-	m_mapBitmap.insert(type_bitmap_map::value_type(uiBitmapIndex, pNewBitmap));
+	const auto entry = m_mapBitmap.emplace(uiBitmapIndex, pNewBitmap);
+	if (uiBitmapIndex < DirectTextureCount)
+		directTextures[uiBitmapIndex] = entry.first->second;
 
 	m_BitmapName.push_back(std::pair<std::string, GLuint>(pNewBitmap->FileName, uiBitmapIndex));
 

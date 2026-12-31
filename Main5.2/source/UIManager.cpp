@@ -80,9 +80,8 @@ void CUIManager::Init()
 	ClearPersonalShop();
 }
 
-POINT CUIManager::RenderWindowBase(int nHeight, int nOriginX, int nOriginY)
+POINT RenderClassicPopupFrame(int nHeight, int nOriginX, int nOriginY, int nWidth)
 {
-	int nWidth = 213;
 
 	EnableAlphaBlend3();
 	glColor4f(1.0f, 1.0f, 1.0f, 0.8f);
@@ -110,41 +109,41 @@ POINT CUIManager::RenderWindowBase(int nHeight, int nOriginX, int nOriginY)
 	POINT ptPos = { fPosX, fPosY };
 
 #if MAIN_UPDATE > 303
-	RenderBitmap(BITMAP_INTERFACE + 22, fPosX, fPosY, nWidth, 5, 0.f, 0.f, nWidth / 256.f, 5.f / 8.f);
+	RenderBitmap(BITMAP_INTERFACE + 22, fPosX, fPosY, nWidth, 5, 0.f, 0.f, 213.f / 256.f, 5.f / 8.f);
 	fPosY += 5;
 
 	int nBodyHeight = nHeight - 10;
 	int nPatternCount = nBodyHeight / 40;
 	for (int i = 0; i < nPatternCount; ++i)
 	{
-		RenderBitmap(BITMAP_INTERFACE + 21, fPosX, fPosY, nWidth, 40, 0.f, 0.f, nWidth / 256.f, 40.f / 64.f);
+		RenderBitmap(BITMAP_INTERFACE + 21, fPosX, fPosY, nWidth, 40, 0.f, 0.f, 213.f / 256.f, 40.f / 64.f);
 		fPosY += 40;
 	}
 	if (nBodyHeight > nPatternCount * 40)
 	{
 		float fRate = (float)(nBodyHeight - nPatternCount * 40) / 40.0f;
-		RenderBitmap(BITMAP_INTERFACE + 21, fPosX, fPosY, nWidth, 40 * fRate, 0.f, 0.f, nWidth / 256.f, (40.f / 64.f) * fRate);
+		RenderBitmap(BITMAP_INTERFACE + 21, fPosX, fPosY, nWidth, 40 * fRate, 0.f, 0.f, 213.f / 256.f, (40.f / 64.f) * fRate);
 		fPosY += 40 * fRate;
 	}
-	RenderBitmap(BITMAP_INTERFACE + 22, fPosX, fPosY, nWidth, 5, 0.f, 0.f, nWidth / 256.f, 5.f / 8.f);
+	RenderBitmap(BITMAP_INTERFACE + 22, fPosX, fPosY, nWidth, 5, 0.f, 0.f, 213.f / 256.f, 5.f / 8.f);
 #else
-	RenderBitmap(Bitmap_Message_box2, fPosX, fPosY, nWidth, 5, 0.f, 0.f, nWidth / 256.f, 5.f / 8.f);
+	RenderBitmap(Bitmap_Message_box2, fPosX, fPosY, nWidth, 5, 0.f, 0.f, 213.f / 256.f, 5.f / 8.f);
 	fPosY += 5;
 
 	int nBodyHeight = nHeight - 10;
 	int nPatternCount = nBodyHeight / 40;
 	for (int i = 0; i < nPatternCount; ++i)
 	{
-		RenderBitmap(Bitmap_Message_box1, fPosX, fPosY, nWidth, 40, 0.f, 0.f, nWidth / 256.f, 40.f / 64.f);
+		RenderBitmap(Bitmap_Message_box1, fPosX, fPosY, nWidth, 40, 0.f, 0.f, 213.f / 256.f, 40.f / 64.f);
 		fPosY += 40;
 	}
 	if (nBodyHeight > nPatternCount * 40)
 	{
 		float fRate = (float)(nBodyHeight - nPatternCount * 40) / 40.0f;
-		RenderBitmap(Bitmap_Message_box1, fPosX, fPosY, nWidth, 40 * fRate, 0.f, 0.f, nWidth / 256.f, (40.f / 64.f) * fRate);
+		RenderBitmap(Bitmap_Message_box1, fPosX, fPosY, nWidth, 40 * fRate, 0.f, 0.f, 213.f / 256.f, (40.f / 64.f) * fRate);
 		fPosY += 40 * fRate;
 	}
-	RenderBitmap(Bitmap_Message_box2, fPosX, fPosY, nWidth, 5, 0.f, 0.f, nWidth / 256.f, 5.f / 8.f);
+	RenderBitmap(Bitmap_Message_box2, fPosX, fPosY, nWidth, 5, 0.f, 0.f, 213.f / 256.f, 5.f / 8.f);
 #endif // MAIN_UPDATE > 303
 
 	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
@@ -154,6 +153,11 @@ POINT CUIManager::RenderWindowBase(int nHeight, int nOriginX, int nOriginY)
 	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 
 	return ptPos;
+}
+
+POINT CUIManager::RenderWindowBase(int nHeight, int nOriginX, int nOriginY)
+{
+	return RenderClassicPopupFrame(nHeight, nOriginX, nOriginY, 213);
 }
 
 bool CUIManager::PressKey(int nKey)

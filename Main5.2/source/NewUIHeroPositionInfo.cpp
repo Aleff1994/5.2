@@ -264,6 +264,10 @@ bool SEASON3B::CNewUIHeroPositionInfo::BtnProcess()
 
 bool SEASON3B::CNewUIHeroPositionInfo::UpdateMouseEvent()
 {
+	// Look 4 has its helper controls on the bottom HUD.
+	if (gmProtect->LookAndFeel == 4)
+		return true;
+
 #if MAIN_UPDATE > 603
 	if (true == BtnProcess())
 		return false;
@@ -430,6 +434,10 @@ void SEASON3B::CNewUIHeroPositionInfo::RenderButton()
 
 bool SEASON3B::CNewUIHeroPositionInfo::Render()
 {
+	// Look 4 has its helper controls on the bottom HUD.
+	if (gmProtect->LookAndFeel == 4)
+		return true;
+
 	EnableAlphaTest(true);
 
 	glColor4f(1.f, 1.f, 1.f, 1.f);

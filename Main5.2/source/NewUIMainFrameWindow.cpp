@@ -36,15 +36,36 @@
 
 namespace
 {
+	constexpr float DreamHudSize = 0.84f;
+	constexpr float DreamHudWidth = 640.f * DreamHudSize;
+	constexpr float DreamHudInset = (640.f - DreamHudWidth) * 0.5f;
+	constexpr float DreamScale = DreamHudWidth / 1224.f;
+	constexpr float DreamSkillPitch = 66.f * DreamScale;
+	constexpr float DreamSkillSize = 62.f * DreamScale;
+	constexpr float DreamOrbSize = 152.f * DreamScale;
+	constexpr float DreamHelperButtonX = 19.f;
+	constexpr float DreamHelperButtonWidth = 76.f;
+	constexpr float DreamHelperButtonHeight = 28.f;
+	constexpr float DreamHelperGearSize = 19.f;
+
+	float DreamSkillX(int slot)
+	{
+		return PositionX_The_Mid(640.f) + DreamHudInset + (288.f + slot * 66.f) * DreamScale;
+	}
+
+	float DreamSkillY()
+	{
+		return GetWindowsY - 84.f * DreamScale;
+	}
+
 	// SD/AG ficam sobre barras estreitas no HUD. A fonte 0.8/0.85 original
 	// ficava pequena, principalmente quando o jogo era redimensionado. Um
 	// contorno escuro de uma passada e o numero claro na frente melhoram a
 	// leitura sem criar textura nova nem alterar o custo do quadro de forma
 	// perceptivel (sao somente dois numeros por frame).
-	void RenderGaugeNumber(float x, float y, DWORD value, float barHeight = 0.f)
+	void RenderGaugeNumber(float x, float y, DWORD value, float barHeight = 0.f, float scale = 1.05f)
 	{
 		const int number = (int)value;
-		const float scale = 1.05f;
 		if (barHeight > 0.f)
 		{
 			// RenderNumber advances by 80% of each glyph width. Correct its
@@ -60,6 +81,29 @@ namespace
 		SEASON3B::RenderNumber(x + 1.0f, y + 1.0f, number, scale);
 		glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 		SEASON3B::RenderNumber(x, y, number, scale);
+	}
+
+	void RenderDreamGauge(int fill, int background, float backgroundX, float x, float y,
+		float width, float height, float fraction, bool fillFromRight)
+	{
+		constexpr int segments = 5;
+		constexpr float gap = 2.f;
+		const float pitch = width / segments;
+		const float filled = max(0.f, min(1.f, fraction)) * width;
+		for (int segment = 0; segment < segments; ++segment)
+		{
+			const float start = segment * pitch;
+			const float end = start + pitch - gap;
+			const float u = start * 346.f / width;
+			const float span = (end - start) * 346.f / width;
+			SEASON3B::RenderImageF(background, x + start, y, end - start, height,
+				backgroundX + u, 50.f, span, 11.f);
+			const float fillStart = fillFromRight ? max(start, width - filled) : start;
+			const float fillEnd = fillFromRight ? end : min(end, filled);
+			if (fillEnd > fillStart)
+				SEASON3B::RenderImageF(fill, x + fillStart, y, fillEnd - fillStart, height,
+					fillStart * 346.f / width, 0.f, (fillEnd - fillStart) * 346.f / width, 11.f);
+		}
 	}
 
 	void ProfileMainFrameStage(const char* stage, const std::chrono::steady_clock::time_point& start)
@@ -223,20 +267,21 @@ void SEASON3B::CNewUIMainFrameWindow::LoadImages()
 	{
 		LoadBitmap("Interface\\newui_exbar.jpg", IMAGE_GAUGE_EXBAR, GL_LINEAR);
 		LoadBitmap("Interface\\Exbar_Master.jpg", IMAGE_MASTER_GAUGE_BAR, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu01.tga", IMAGE_MENU_1, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu02.tga", IMAGE_MENU_2, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu03.tga", IMAGE_MENU_3, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_blue.tga", IMAGE_GAUGE_BLUE, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_green.tga", IMAGE_GAUGE_GREEN, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_red.tga", IMAGE_GAUGE_RED, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_ag.jpg", IMAGE_GAUGE_AG, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_sd.jpg", IMAGE_GAUGE_SD, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_Bt01.tga", IMAGE_MENU_BTN_CHAINFO, GL_LINEAR, GL_CLAMP_TO_EDGE);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_Bt02.tga", IMAGE_MENU_BTN_MYINVEN, GL_LINEAR, GL_CLAMP_TO_EDGE);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_Bt03.tga", IMAGE_MENU_BTN_FRIEND, GL_LINEAR, GL_CLAMP_TO_EDGE);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_Bt04.tga", IMAGE_MENU_BTN_WINDOW, GL_LINEAR, GL_CLAMP_TO_EDGE);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_Bt05.tga", IMAGE_MENU_BTN_CSHOP, GL_LINEAR, GL_CLAMP_TO_EDGE);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_menu_Bt06.tga", IMAGE_MENU_BTN_GUILD, GL_LINEAR, GL_CLAMP_TO_EDGE);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\UI_HUD_Base.tga", IMAGE_MENU_1, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\HelperButtons.tga", IMAGE_MENU_2, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\HelperSettings.tga", IMAGE_MENU_2_1, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\Details.tga", IMAGE_MENU_3, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\UI_HUD_MANA.tga", IMAGE_GAUGE_BLUE, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\UI_HUD_LIFE_POISON.tga", IMAGE_GAUGE_GREEN, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\UI_HUD_LIFE.tga", IMAGE_GAUGE_RED, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\UI_HUD_AG.tga", IMAGE_GAUGE_AG, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\UI_HUD_SD.tga", IMAGE_GAUGE_SD, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\Character.tga", IMAGE_MENU_BTN_CHAINFO, GL_LINEAR, GL_CLAMP_TO_EDGE);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\Inventory.tga", IMAGE_MENU_BTN_MYINVEN, GL_LINEAR, GL_CLAMP_TO_EDGE);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\Friends.tga", IMAGE_MENU_BTN_FRIEND, GL_LINEAR, GL_CLAMP_TO_EDGE);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\Menu.tga", IMAGE_MENU_BTN_WINDOW, GL_LINEAR, GL_CLAMP_TO_EDGE);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\THISSHOP.tga", IMAGE_MENU_BTN_CSHOP, GL_LINEAR, GL_CLAMP_TO_EDGE);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\Quest.tga", IMAGE_MENU_BTN_GUILD, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	}
 	else if (gmProtect->LookAndFeel == 5)
 	{
@@ -439,47 +484,73 @@ void SEASON3B::CNewUIMainFrameWindow::SetButtonInfo()
 		float y_Add = 26;
 
 		m_BtnCShop.ChangeTextBackColor(RGBA(255, 255, 255, 0));
-		m_BtnCShop.ChangeButtonImgState(true, IMAGE_MENU_BTN_CSHOP, true, false, false, 0.0, 0.0, 35.f, 38.f);
-		m_BtnCShop.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		const bool dream = gmProtect->LookAndFeel == 4;
+		m_BtnCShop.ChangeButtonImgState(true, IMAGE_MENU_BTN_CSHOP, true, false, false, 0.f, 0.f,
+			dream ? 172.f : 35.f, dream ? 56.f : 38.f);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnCShop.ChangeButtonInfo(PosX + DreamHudInset + 554.f * DreamHudSize, PosY - 28.f * DreamHudSize,
+				86.f * DreamHudSize, 28.f * DreamHudSize);
+		else
+			m_BtnCShop.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		m_BtnCShop.ChangeImgColor(BUTTON_STATE_UP, RGBA(255, 255, 255, 255));
 		m_BtnCShop.ChangeImgColor(BUTTON_STATE_DOWN, RGBA(255, 255, 255, 255));
 		m_BtnCShop.ChangeToolTipText(GlobalText[3421], true);
 		x_Next += x_Add;
 		m_BtnChaInfo.ChangeTextBackColor(RGBA(255, 255, 255, 0));
-		m_BtnChaInfo.ChangeButtonImgState(true, IMAGE_MENU_BTN_CHAINFO, true, false, false, 0.0, 0.0, 35.f, 38.f);
-		m_BtnChaInfo.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		m_BtnChaInfo.ChangeButtonImgState(true, IMAGE_MENU_BTN_CHAINFO, true, false, false, 0.0, 0.0, dream ? 60.f : 35.f, dream ? 60.f : 38.f);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnChaInfo.ChangeButtonInfo(PosX + DreamHudInset + 158.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnChaInfo.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		m_BtnChaInfo.ChangeImgColor(BUTTON_STATE_UP, RGBA(255, 255, 255, 255));
 		m_BtnChaInfo.ChangeImgColor(BUTTON_STATE_DOWN, RGBA(255, 255, 255, 255));
 		m_BtnChaInfo.ChangeToolTipText(GlobalText[3423], true);
 		x_Next += x_Add;
 		//--
 		m_BtnMyInven.ChangeTextBackColor(RGBA(255, 255, 255, 0));
-		m_BtnMyInven.ChangeButtonImgState(true, IMAGE_MENU_BTN_MYINVEN, true, false, false, 0.0, 0.0, 35.f, 38.f);
-		m_BtnMyInven.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		m_BtnMyInven.ChangeButtonImgState(true, IMAGE_MENU_BTN_MYINVEN, true, false, false, 0.0, 0.0, dream ? 60.f : 35.f, dream ? 60.f : 38.f);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnMyInven.ChangeButtonInfo(PosX + DreamHudInset + 175.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnMyInven.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		m_BtnMyInven.ChangeImgColor(BUTTON_STATE_UP, RGBA(255, 255, 255, 255));
 		m_BtnMyInven.ChangeImgColor(BUTTON_STATE_DOWN, RGBA(255, 255, 255, 255));
 		m_BtnMyInven.ChangeToolTipText(GlobalText[3425], true);
 		//--
 		x_Next = PosX + 525;
 		m_BtnWinGuild.ChangeTextBackColor(RGBA(255, 255, 255, 0));
-		m_BtnWinGuild.ChangeButtonImgState(true, IMAGE_MENU_BTN_GUILD, true, false, false, 0.0, 0.0, 35.f, 38.f);
-		m_BtnWinGuild.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		m_BtnWinGuild.ChangeButtonImgState(true, IMAGE_MENU_BTN_GUILD, true, false, false, 0.0, 0.0, dream ? 60.f : 35.f, dream ? 60.f : 38.f);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnWinGuild.ChangeButtonInfo(PosX + DreamHudInset + 438.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnWinGuild.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		m_BtnWinGuild.ChangeImgColor(BUTTON_STATE_UP, RGBA(255, 255, 255, 255));
 		m_BtnWinGuild.ChangeImgColor(BUTTON_STATE_DOWN, RGBA(255, 255, 255, 255));
 		m_BtnWinGuild.ChangeToolTipText(GlobalText[3427], true);
 		x_Next += x_Add;
 
 		m_BtnFriend.ChangeTextBackColor(RGBA(255, 255, 255, 0));
-		m_BtnFriend.ChangeButtonImgState(true, IMAGE_MENU_BTN_FRIEND, true, false, false, 0.0, 0.0, 35.f, 38.f);
-		m_BtnFriend.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		m_BtnFriend.ChangeButtonImgState(true, IMAGE_MENU_BTN_FRIEND, true, false, false, 0.0, 0.0, dream ? 60.f : 35.f, dream ? 60.f : 38.f);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnFriend.ChangeButtonInfo(PosX + DreamHudInset + 455.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnFriend.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		m_BtnFriend.ChangeImgColor(BUTTON_STATE_UP, RGBA(255, 255, 255, 255));
 		m_BtnFriend.ChangeImgColor(BUTTON_STATE_DOWN, RGBA(255, 255, 255, 255));
 		m_BtnFriend.ChangeToolTipText(GlobalText[1043], true);
 		x_Next += x_Add;
 
 		m_BtnWindow.ChangeTextBackColor(RGBA(255, 255, 255, 0));
-		m_BtnWindow.ChangeButtonImgState(true, IMAGE_MENU_BTN_WINDOW, true, false, false, 0.0, 0.0, 35.f, 38.f);
-		m_BtnWindow.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		m_BtnWindow.ChangeButtonImgState(true, IMAGE_MENU_BTN_WINDOW, true, false, false, 0.0, 0.0, dream ? 60.f : 35.f, dream ? 60.f : 38.f);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnWindow.ChangeButtonInfo(PosX + DreamHudInset + 472.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnWindow.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		m_BtnWindow.ChangeImgColor(BUTTON_STATE_UP, RGBA(255, 255, 255, 255));
 		m_BtnWindow.ChangeImgColor(BUTTON_STATE_DOWN, RGBA(255, 255, 255, 255));
 		m_BtnWindow.ChangeToolTipText(GlobalText[1744], true);
@@ -651,7 +722,19 @@ bool SEASON3B::CNewUIMainFrameWindow::Render()
 
 		RenderButtons();
 
-		if (gmProtect->checkold_school())
+		if (gmProtect->LookAndFeel == 4)
+		{
+			const float xpX = DreamSkillX(0);
+			const float xpY = PosY - 4.f;
+			const float xpRight = PosX + DreamHudInset + (686.f + 3.f * 51.6f) * DreamScale + 19.f * DreamHudSize;
+			const float xpWidth = xpRight - xpX;
+			glColor4f(0.18f, 0.15f, 0.08f, 1.f);
+			RenderColor(xpX, xpY, xpWidth, 3.f, 0.f, 0);
+			EndRenderColor();
+			EnableAlphaTest();
+			RenderExperience(xpX, xpY, xpWidth, 3.f);
+		}
+		else if (gmProtect->checkold_school())
 		{
 			RenderExperience(pos_center() + 221.0, pos_botton() + 439.0, 198.0, 4.f);
 		}
@@ -743,18 +826,42 @@ void SEASON3B::CNewUIMainFrameWindow::EventOrderWindows(double WindowsX, double 
 		float x_Add = 24;
 		float y_Add = 26;
 
-		m_BtnCShop.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnCShop.ChangeButtonInfo(PosX + DreamHudInset + 554.f * DreamHudSize, PosY - 28.f * DreamHudSize,
+				86.f * DreamHudSize, 28.f * DreamHudSize);
+		else
+			m_BtnCShop.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		x_Next += x_Add;
-		m_BtnChaInfo.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnChaInfo.ChangeButtonInfo(PosX + DreamHudInset + 158.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnChaInfo.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		x_Next += x_Add;
-		m_BtnMyInven.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnMyInven.ChangeButtonInfo(PosX + DreamHudInset + 175.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnMyInven.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		//--
 		x_Next = PosX + 525;
-		m_BtnWinGuild.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnWinGuild.ChangeButtonInfo(PosX + DreamHudInset + 438.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnWinGuild.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		x_Next += x_Add;
-		m_BtnFriend.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnFriend.ChangeButtonInfo(PosX + DreamHudInset + 455.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnFriend.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 		x_Next += x_Add;
-		m_BtnWindow.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
+		if (gmProtect->LookAndFeel == 4)
+			m_BtnWindow.ChangeButtonInfo(PosX + DreamHudInset + 472.f * DreamHudSize, PosY - 74.f * DreamHudSize,
+				17.f * DreamHudSize, 17.f * DreamHudSize);
+		else
+			m_BtnWindow.ChangeButtonInfo(x_Next, y_Next, x_Add, y_Add);
 	}
 	else
 	{
@@ -897,7 +1004,18 @@ void SEASON3B::CNewUIMainFrameWindow::RenderFrame()
 	{
 		float frameX = PosX;
 		float frameY = PosY - 51.0;
-		if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
+		if (gmProtect->LookAndFeel == 4)
+		{
+			const float railX = frameX + DreamHudInset - 50.f;
+			const float railWidth = DreamHudWidth + 100.f;
+			RenderImageF(IMAGE_MENU_3, railX, PosY - 5.f, railWidth, 5.f, 0.f, 0.f, 1024.f, 10.f);
+			RenderImageF(IMAGE_MENU_3, railX, PosY - 19.f, 57.f, 19.f, 0.f, 10.f, 120.f, 40.f);
+			RenderImageF(IMAGE_MENU_3, railX + railWidth - 57.f, PosY - 19.f,
+				57.f, 19.f, 120.f, 10.f, -120.f, 40.f);
+			Render64LifeMana();
+			RenderImageF(IMAGE_MENU_1, frameX + DreamHudInset, PosY - 180.f * DreamScale, DreamHudWidth, 180.f * DreamScale);
+		}
+		else if (gmProtect->LookAndFeel == 3)
 		{
 			frameY = PosY - 72.0;
 
@@ -1005,25 +1123,28 @@ void SEASON3B::CNewUIMainFrameWindow::Render64LifeMana()
 
 		SEASON3B::RenderFrameAnimation(IMAGE_GAUGE_BLUE, iPosX, iPosY, width, Height, 0.0, (fMana * 128.0), 128.0, (porcento * 128.0), 2.44, 8, 64, 0.0, 128.0);
 
-	}
+	} 
 	if (gmProtect->LookAndFeel == 4)
 	{
-		SEASON3B::RenderImageF(IMAGE_MENU_3, iPosX, frameY, width, height, 2.0, 2.0, 158.0, 158.0);
+		const float orbY = PosY - 167.f * DreamScale;
+		const int lifeTexture = g_isCharacterBuff((&Hero->Object), eDeBuff_Poison)
+			? IMAGE_GAUGE_GREEN : IMAGE_GAUGE_RED;
+		const int textures[] = { lifeTexture, IMAGE_GAUGE_BLUE };
+		const float missing[] = { fLife, fMana };
+		const float atlasX[] = { 125.f, 941.f };
 
-		if (g_isCharacterBuff((&Hero->Object), eDeBuff_Poison))
-			RenderFrameAnimation(IMAGE_GAUGE_GREEN, iPosX, iPosY, width, Height, 0.0, (fLife * 152.0), 152.0, (porcento * 152.0), 1.44, 6, 36, 0.0, 152.0);
-		else
-			RenderFrameAnimation(IMAGE_GAUGE_RED, iPosX, iPosY, width, Height, 0.0, (fLife * 152.0), 152.0, (porcento * 152.0), 1.44, 6, 36, 0.0, 152.0);
-
-		porcento = (1.0 - fMana);
-
-		iPosX = frameX + 465;
-		iPosY = frameY + (double)(fMana * height);
-		Height = (double)(porcento * height);
-
-		SEASON3B::RenderImageF(IMAGE_MENU_3, iPosX, frameY, width, height, 160, 2.0, -158.0, 158.0);
-
-		SEASON3B::RenderFrameAnimation(IMAGE_GAUGE_BLUE, iPosX, iPosY, width, Height, 0.0, (fMana * 152.0), 152.0, (porcento * 152.0), 1.44, 6, 36, 0.0, 152.0);
+		for (int orb = 0; orb < 2; ++orb)
+		{
+			const float x = PosX + DreamHudInset + atlasX[orb] * DreamScale;
+			const float empty = missing[orb];
+			glColor4f(0.26f, 0.26f, 0.26f, 1.f);
+			RenderImageF(textures[orb], x, orbY, DreamOrbSize, DreamOrbSize, 0.f, 0.f, 152.f, 152.f);
+			glColor4f(1.f, 1.f, 1.f, 1.f);
+			if (empty < 1.f)
+				RenderFrameAnimation(textures[orb], x, orbY + empty * DreamOrbSize, DreamOrbSize,
+					(1.f - empty) * DreamOrbSize, 0.f, empty * 152.f, 152.f,
+					(1.f - empty) * 152.f, 1.44f, 6, 36, 0.f, 152.f);
+		}
 	}
 }
 
@@ -1071,25 +1192,27 @@ void SEASON3B::CNewUIMainFrameWindow::RenderLifeMana()
 	}
 	else
 	{
-		float frameX = PosX + 108.0;
-		float frameY = PosY - 72.0;
+		const bool dream = gmProtect->LookAndFeel == 4;
+		const float size = dream ? DreamOrbSize : 60.f;
+		float frameX = PosX + (dream ? DreamHudInset + 125.f * DreamScale : 108.f);
+		float frameY = PosY - (dream ? 167.f * DreamScale : 72.f);
 
 		glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-		SEASON3B::RenderNumber(frameX + 30.0, frameY + 30.0, wLife, 0.8);
+		SEASON3B::RenderNumber(frameX + size * 0.5f, frameY + size * 0.5f, wLife, 0.8);
 
-		if (SEASON3B::CheckMouseIn(frameX, frameY, 60.0, 60.0))
+		if (SEASON3B::CheckMouseIn(frameX, frameY, size, size))
 		{
 			char strTipText[256];
 			sprintf(strTipText, GlobalText[358], wLife, wLifeMax);
 			RenderTipText(frameX, (int)(frameY - 16), strTipText);
 		}
 
-		frameX += 357.0;
+		frameX += dream ? 816.f * DreamScale : 357.f;
 
 		glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-		SEASON3B::RenderNumber(frameX + 35.0, frameY + 30.0, wMana, 0.8);
+		SEASON3B::RenderNumber(frameX + (dream ? size * 0.5f : 35.f), frameY + size * 0.5f, wMana, 0.8);
 
-		if (SEASON3B::CheckMouseIn(frameX, frameY, 60.0, 60.0))
+		if (SEASON3B::CheckMouseIn(frameX, frameY, size, size))
 		{
 			char strTipText[256];
 			sprintf(strTipText, GlobalText[359], wMana, wManaMax);
@@ -1111,20 +1234,24 @@ void SEASON3B::CNewUIMainFrameWindow::RenderGuageAG()
 
 	if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
 	{
-		float frameX = PosX + 396.0;
-		float frameY = (PosY - 72.0) + 19.0;
+		const bool dream = gmProtect->LookAndFeel == 4;
+		float frameX = PosX + (dream ? DreamHudInset + 322.f * DreamHudSize : 396.f);
+		float frameY = PosY - (dream ? 56.f * DreamHudSize : 53.f);
 
-		double width = 68.0;
-		double height = 9.0;
+		double width = dream ? 170.f * DreamHudSize : 68.f;
+		double height = dream ? 6.f * DreamHudSize : 9.f;
 		double porcento = (1.0 - fSkillMana);
 
 		float iPosX = frameX + (double)(fSkillMana * width);
 		float Width = (double)(porcento * width);
 
 		glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-		SEASON3B::RenderImageF(IMAGE_GAUGE_AG, iPosX, frameY, Width, height, (fSkillMana * 122.0), 0.0, (porcento * 122.0), 16.0);
+		if (dream)
+			RenderDreamGauge(IMAGE_GAUGE_AG, IMAGE_MENU_3, 346.f, frameX, frameY, (float)width, (float)height, (float)porcento, true);
+		else
+			RenderImageF(IMAGE_GAUGE_AG, iPosX, frameY, Width, height, fSkillMana * 122.f, 0.f, porcento * 122.f, 16.f);
 
-		RenderGaugeNumber(frameX + (float)width * 0.5f, frameY, dwSkillMana, (float)height);
+		RenderGaugeNumber(frameX + (float)width * 0.5f, frameY, dwSkillMana, (float)height, dream ? 0.82f : 1.05f);
 
 		if (SEASON3B::CheckMouseIn(frameX, frameY, width, height))
 		{
@@ -1162,18 +1289,22 @@ void SEASON3B::CNewUIMainFrameWindow::RenderGuageSD()
 
 		if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
 		{
-			float frameX = PosX + 178.0;
-			float frameY = (PosY - 72.0) + 19.0;
+			const bool dream = gmProtect->LookAndFeel == 4;
+			float frameX = PosX + (dream ? DreamHudInset + 152.f * DreamHudSize : 178.f);
+			float frameY = PosY - (dream ? 56.f * DreamHudSize : 53.f);
 
-			double width = 68.0;
-			double height = 9.0;
+			double width = dream ? 170.f * DreamHudSize : 68.f;
+			double height = dream ? 6.f * DreamHudSize : 9.f;
 			double porcento = (1.0 - fShield);
 			float Width = (double)(porcento * width);
 
 			glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-			SEASON3B::RenderImageF(IMAGE_GAUGE_SD, frameX, frameY, Width, height, 0.0, 0.0, (porcento * 122.0), 16.0);
+			if (dream)
+				RenderDreamGauge(IMAGE_GAUGE_SD, IMAGE_MENU_3, 0.f, frameX, frameY, (float)width, (float)height, (float)porcento, false);
+			else
+				RenderImageF(IMAGE_GAUGE_SD, frameX, frameY, Width, height, 0.f, 0.f, porcento * 122.f, 16.f);
 
-			RenderGaugeNumber(frameX + (float)width * 0.5f, frameY, wShield, (float)height);
+			RenderGaugeNumber(frameX + (float)width * 0.5f, frameY, wShield, (float)height, dream ? 0.82f : 1.05f);
 
 			if (SEASON3B::CheckMouseIn(frameX, frameY, width, height))
 			{
@@ -1346,7 +1477,8 @@ int SEASON3B::CNewUIMainFrameWindow::RenderExperience(float x, float y, float wi
 	}
 	else
 	{
-		SEASON3B::RenderNumber(pos_center() + 635.0, pos_botton() + 469.0, iExp, 1.f);
+		if (gmProtect->LookAndFeel != 4)
+			SEASON3B::RenderNumber(pos_center() + 635.0, pos_botton() + 469.0, iExp, 1.f);
 	}
 #endif
 
@@ -1926,6 +2058,28 @@ void SEASON3B::CNewUIMainFrameWindow::RenderButtons()
 	}
 	else if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
 	{
+		if (gmProtect->LookAndFeel == 4 && gmProtect->MuHelperOficial)
+		{
+			const float x = PosX + DreamHudInset - 20.f * DreamHudSize;
+			const float buttonX = x + DreamHelperButtonX * DreamHudSize;
+			const float buttonY = PosY - DreamHelperButtonHeight * DreamHudSize;
+			const float buttonW = DreamHelperButtonWidth * DreamHudSize;
+			const float buttonH = DreamHelperButtonHeight * DreamHudSize;
+			const float gearSize = DreamHelperGearSize * DreamHudSize;
+			const float gearY = PosY - 23.f * DreamHudSize;
+			const bool hover = CheckMouseIn(buttonX, buttonY, buttonW, buttonH);
+			const int state = hover ? (MouseLButton ? 2 : 1) : 0;
+			const int row = gmAIController->IsRunning() ? 2 + (GetTickCount() / 350) % 3 : 1;
+			glColor4f(1.f, 1.f, 1.f, 1.f);
+			RenderImageF(IMAGE_MENU_2, buttonX, buttonY, buttonW, buttonH,
+				state * 172.f, row * 56.f, 172.f, 56.f);
+
+			const bool gearHover = CheckMouseIn(x, gearY, gearSize, gearSize);
+			const int gearState = gearHover ? (MouseLButton ? 2 : 1) : 0;
+			const float gearFrame = Bitmaps[IMAGE_MENU_2_1].output_width / 3.f;
+			RenderImageF(IMAGE_MENU_2_1, x, gearY, gearSize, gearSize,
+				gearState * gearFrame, 0.f, gearFrame, Bitmaps[IMAGE_MENU_2_1].output_height);
+		}
 		RenderCharInfoButton();
 
 		//m_BtnCShop.Render(35.0, 38.0);
@@ -2350,6 +2504,29 @@ bool SEASON3B::CNewUIMainFrameWindow::BtnProcess()
 	}
 	else if (g_pNewUIHotKey->CanUpdateKeyEvent() == true)
 	{
+		if (gmProtect->LookAndFeel == 4 && gmProtect->MuHelperOficial && IsRelease(VK_LBUTTON))
+		{
+			const float x = PosX + DreamHudInset - 20.f * DreamHudSize;
+			const float gearSize = DreamHelperGearSize * DreamHudSize;
+			if (CheckMouseIn(x, PosY - 23.f * DreamHudSize, gearSize, gearSize))
+			{
+				g_pNewUISystem->Toggle(INTERFACE_MACRO_OFICIAL);
+				if (g_pNewUISystem->IsVisible(INTERFACE_MACRO_OFICIAL))
+					g_pNewUISystem->Hide(INTERFACE_MACRO_OFICIAL_SUB);
+				PlayBuffer(SOUND_CLICK01);
+				return true;
+			}
+			if (CheckMouseIn(x + DreamHelperButtonX * DreamHudSize, PosY - DreamHelperButtonHeight * DreamHudSize,
+				DreamHelperButtonWidth * DreamHudSize, DreamHelperButtonHeight * DreamHudSize))
+			{
+				if (gmAIController->IsRunning())
+					SendRequestStartHelper(true);
+				else if (gmAIController->CanUseAIController())
+					SendRequestStartHelper(false);
+				return true;
+			}
+		}
+
 		if (m_BtnMyInven.UpdateMouseEvent() == true)
 		{
 			g_pNewUISystem->Toggle(SEASON3B::INTERFACE_INVENTORY);
@@ -2720,7 +2897,16 @@ void SEASON3B::CNewUIItemHotKey::Init()
 
 		//SetPosition(HOTKEY_R, RenderFrameX + 300, RenderFrameY + 453.0, RenderFrameX + 334.0, RenderFrameY + 447.0);
 	}
-	else if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
+	else if (gmProtect->LookAndFeel == 4)
+	{
+		for (int slot = HOTKEY_Q; slot < HOTKEY_COUNT; ++slot)
+		{
+			const float x = RenderFrameX + DreamHudInset + (686.f + slot * 51.6f) * DreamScale;
+			SetPosition(slot, x + 2.f * DreamHudSize, GetWindowsY - 64.f * DreamScale,
+				x + 19.f * DreamHudSize, GetWindowsY - 40.f * DreamScale);
+		}
+	}
+	else if (gmProtect->LookAndFeel == 3)
 	{
 		SetPosition(HOTKEY_Q, RenderFrameX + 188, RenderFrameY + 445.0, RenderFrameX + 203, RenderFrameY + 457.0);
 
@@ -3057,7 +3243,8 @@ void SEASON3B::CNewUIItemHotKey::RenderItems()
 				float x = m_iHotKey[i].m_ItemX;
 				float y = m_iHotKey[i].m_ItemY;
 #if MAIN_UPDATE > 303
-				RenderItem3D(x, y, 20.0, 20.0, pItem->Type, pItem->Level, 0, 0);
+				const float size = gmProtect->LookAndFeel == 4 ? 20.f * DreamHudSize : 20.f;
+				RenderItem3D(x, y, size, size, pItem->Type, pItem->Level, 0, 0);
 #else
 				RenderItem3D(x, y - 2, 20.0, 20.0, pItem->Type, pItem->Level, 0, 0, false, 0.0028);
 #endif
@@ -3114,7 +3301,8 @@ void SEASON3B::CNewUIItemHotKey::UseItemRButton()
 		x = m_iHotKey[i].m_ItemX;
 		y = m_iHotKey[i].m_ItemY;
 
-		if (SEASON3B::CheckMouseIn(x, y, 20, 20) == true)
+		const float size = gmProtect->LookAndFeel == 4 ? 20.f * DreamHudSize : 20.f;
+		if (SEASON3B::CheckMouseIn(x, y, size, size) == true)
 		{
 			if (MouseRButtonPush)
 			{
@@ -3543,7 +3731,7 @@ void SEASON3B::CNewUISkillList::LoadImages()
 	if (gmProtect->LookAndFeel == 4)
 	{
 		LoadBitmap("Interface\\HUD\\Look-4\\newui_skillbox1.tga", IMAGE_SKILLBOX_EX7001, GL_LINEAR);
-		LoadBitmap("Interface\\HUD\\Look-4\\newui_skillbox2.tga", IMAGE_SKILLBOX_EX7002, GL_LINEAR);
+		LoadBitmap("Interface\\HUD\\Look-4\\LegendHUD\\UI_SelectedSkill.tga", IMAGE_SKILLBOX_EX7002, GL_LINEAR);
 	}
 #else
 	LoadBitmap("Interface\\HUD\\Look-2\\Skill.jpg", IMAGE_SKILL1, GL_LINEAR); //-- 31310
@@ -3831,9 +4019,11 @@ bool SEASON3B::CNewUISkillList::UpdateMouseEvent()
 	{
 		FrameY = GetWindowsY - 72.0;
 
-		x = FrameX + 305.0;
-		y = FrameY + 34.0;
-		width = 22; height = 26.f;
+		const bool dream = gmProtect->LookAndFeel == 4;
+		x = dream ? DreamSkillX(5) : FrameX + 305.f;
+		y = dream ? DreamSkillY() : FrameY + 34.f;
+		width = dream ? DreamSkillSize : 22.f;
+		height = dream ? DreamSkillSize : 26.f;
 	}
 	else
 	{
@@ -4012,9 +4202,11 @@ bool SEASON3B::CNewUISkillList::UpdateMouseEvent()
 	{
 		if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
 		{
-			x = FrameX + 331.5;
-			y = FrameY + 34.0;
-			width = 22.0 * 5.f; height = 26.0;
+			const bool dream = gmProtect->LookAndFeel == 4;
+			x = dream ? DreamSkillX(0) : FrameX + 331.5f;
+			y = dream ? DreamSkillY() : FrameY + 34.f;
+			width = (dream ? DreamSkillPitch : 22.f) * 5.f;
+			height = dream ? DreamSkillSize : 26.f;
 		}
 		else
 		{
@@ -4044,7 +4236,9 @@ bool SEASON3B::CNewUISkillList::UpdateMouseEvent()
 
 		if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
 		{
-			width = 22.0; height = 26.0;
+			const bool dream = gmProtect->LookAndFeel == 4;
+			width = dream ? DreamSkillSize : 22.f;
+			height = dream ? DreamSkillSize : 26.f;
 		}
 		else
 		{
@@ -4057,7 +4251,7 @@ bool SEASON3B::CNewUISkillList::UpdateMouseEvent()
 		{
 			if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
 			{
-				x = FrameX + (width * i) + 331.5;
+				x = gmProtect->LookAndFeel == 4 ? DreamSkillX(i) : FrameX + (width * i) + 331.5f;
 			}
 			else
 			{
@@ -4125,9 +4319,11 @@ bool SEASON3B::CNewUISkillList::UpdateMouseEvent()
 
 		if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
 		{
-			x = FrameX + 331.5;
-			y = FrameY + 34.0;
-			width = 22.0 * 5.f; height = 26.0;
+			const bool dream = gmProtect->LookAndFeel == 4;
+			x = dream ? DreamSkillX(0) : FrameX + 331.5f;
+			y = dream ? DreamSkillY() : FrameY + 34.f;
+			width = (dream ? DreamSkillPitch : 22.f) * 5.f;
+			height = dream ? DreamSkillSize : 26.f;
 		}
 		else
 		{
@@ -4789,7 +4985,28 @@ void SEASON3B::CNewUISkillList::RenderCurrentSkillAndHotSkillList()
 			}
 			glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 
-			if (gmProtect->LookAndFeel == 3 || gmProtect->LookAndFeel == 4)
+			if (gmProtect->LookAndFeel == 4)
+			{
+				const float y = DreamSkillY();
+				for (int slot = 0; slot < 5; ++slot)
+				{
+					const int key = (iStartSkillIndex + slot) % SKILLHOTKEY_COUNT;
+					const int skill = m_iHotKeySkillType[key];
+					const float x = DreamSkillX(slot);
+					if (skill >= 0 && !(skill >= AT_PET_COMMAND_DEFAULT &&
+						skill < AT_PET_COMMAND_END && Hero->m_pPet == NULL))
+					{
+						if (Hero->CurrentSkill == skill)
+							RenderImageF(IMAGE_SKILLBOX_EX7002, x, y, DreamSkillSize, DreamSkillSize);
+						RenderSkillIcon(skill, x + 6.f * DreamHudSize, y + 3.f * DreamHudSize, 20.f * DreamHudSize, 26.f * DreamHudSize, false);
+					}
+					if (m_bHotKeySkillListUp)
+						SEASON3B::RenderNumber(x + DreamSkillSize * 0.5f, y - 6.f, key, 0.75f);
+				}
+				RenderSkillIcon(Hero->CurrentSkill, DreamSkillX(5) + 6.f * DreamHudSize, y + 3.f * DreamHudSize,
+					20.f * DreamHudSize, 26.f * DreamHudSize, false);
+			}
+			else if (gmProtect->LookAndFeel == 3)
 			{
 				float FrameX = PositionX_The_Mid(640.0);
 				float FrameY = GetWindowsY - 72.0;

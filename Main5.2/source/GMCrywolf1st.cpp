@@ -2157,6 +2157,8 @@ void M34CryWolf1st::Check_AltarState(int Num, int State)
 {
 	if (M34CryWolf1st::Get_State_Only_Elf() == false || M34CryWolf1st::IsCyrWolf1st() == false)
 		return;
+	if (Num < 1 || Num > 5)
+		return;
 	m_AltarState[Num - 1] = State;
 }
 

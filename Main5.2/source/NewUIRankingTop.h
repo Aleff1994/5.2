@@ -53,6 +53,14 @@ namespace SEASON3B
 		size_t m_RankMaxTop;
 		size_t m_RankIndexCur;
 		size_t m_RankSelectIndex;
+		bool m_PhotoReady = false;
+		DWORD m_PhotoEquipment[12] = {};
+		DWORD m_PhotoRequestedAt = 0;
+		DWORD m_RankingRequestedAt = 0;
+		bool m_PhotoUnavailable = false;
+		bool m_HasRanking = false;
+		std::string m_PhotoRequest;
+		void RequestSelectedPhoto();
 		char m_RankName[50];
 		char m_RankColum[50];
 		CNewUIScrollBarHTML m_pScrollBar;
@@ -65,6 +73,7 @@ namespace SEASON3B
 		void Release();
 		void SetInfo();
 		void SetPos(float x, float y);
+		void EventOrderWindows(double previousWidth, double previousHeight) override;
 		void LoadImages();
 		void UnloadImages();
 		bool UpdateKeyEvent();
@@ -83,6 +92,7 @@ namespace SEASON3B
 		void ReceiveRankingInfo(BYTE* ReceiveBuffer);
 		void ReceiveRankingListInfo(BYTE* ReceiveBuffer);
 	private:
+		void RequestRankingCategories();
 		void RequestServerRankingInfo(BYTE Index);
 	};
 }

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "WaterWorld.h"
 #include "../../Utilities/ExcRank/RankDamageVisual.h"
 #include "NewUIHuntLog.h"
 #include "UIManager.h"
@@ -9,6 +10,7 @@
 #include "ZzzCharacter.h"
 #include "ZzzInterface.h"
 #include "ZzzInventory.h"
+#include "IndependentTierView.h"
 #include "ZzzLodTerrain.h"
 #include "ZzzAI.h"
 #include "ZzzTexture.h"
@@ -47,6 +49,7 @@
 #include "MapManager.h"
 #include "UIGuardsMan.h"
 #include "NewUISystem.h"
+#include "NewUIBossRanking.h"
 #include "NewUICommonMessageBox.h"
 #include "NewUICustomMessageBox.h"
 #include "NewUIInventoryCtrl.h"
@@ -226,7 +229,8 @@ BOOL CreateSocket(char* IpAddr, unsigned short Port)
 	{
 		g_ErrorReport.Write("Failed to connect. ");
 		g_ErrorReport.WriteCurrentTime();
-		CUIMng::Instance().PopUpMsgWin(MESSAGE_SERVER_LOST);
+		if (!g_pReconnectUI || g_pReconnectUI->GetReconnectStatus() != RECONNECT_STATUS_RECONNECT)
+			CUIMng::Instance().PopUpMsgWin(MESSAGE_SERVER_LOST);
 		bResult = FALSE;
 	}
 	g_byPacketSerialSend = 0;
@@ -1556,6 +1560,10 @@ void ReceiveMagicList(BYTE* ReceiveBuffer)
 
 BOOL ReceiveInventory(BYTE* ReceiveBuffer, BOOL bEncrypted)
 {
+	// Preserve the map item cache when the server replaces the inventory list.
+	auto& tiers = IndependentTierView::Get();
+	for(unsigned slot=0;slot<MAX_MY_INVENTORY_INDEX;++slot)
+		tiers.Invalidate(slot);
 	for (int i = 0; i < MAX_NEW_EQUIPMENT; i++)
 	{
 		CharacterMachine->Equipment[i].Type = -1;
@@ -1622,6 +1630,7 @@ void ReceiveDeleteInventory(BYTE* ReceiveBuffer)
 	if (Data->SubCode != 0xff)
 	{
 		int itemindex = Data->SubCode;
+		IndependentTierView::Get().Invalidate(itemindex);
 
 		if (CharacterMachine->CheckEquipment(itemindex) == true)
 		{
@@ -1711,6 +1720,7 @@ void ReceiveTradeInventory(BYTE* ReceiveBuffer)
 			}
 			else if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_STORAGE))
 			{
+				IndependentTierView::Get().Invalidate(IndependentTierViewProtocol::WarehouseBase + Data2->Index);
 				g_pStorageInventory->InsertItem(Data2->Index, Data2->Item);
 			}
 		}
@@ -2895,6 +2905,14 @@ void AppearMonster(CHARACTER* c)
 void ReceiveCreateMonsterViewport(BYTE* ReceiveBuffer)
 {
 	LPPWHEADER_DEFAULT_WORD Data = (LPPWHEADER_DEFAULT_WORD)ReceiveBuffer;
+	using Clock = std::chrono::steady_clock;
+	static const bool profile = GetPrivateProfileIntA("Renderer", "Stats", 0, ".\\config.ini") != 0;
+	const auto packetStart = profile ? Clock::now() : Clock::time_point{};
+	double createMs = 0.0;
+	double pathMs = 0.0;
+	double longestCreateMs = 0.0;
+	unsigned longestCreateType = 0;
+	unsigned pathCalls = 0;
 	int Offset = sizeof(PWHEADER_DEFAULT_WORD);
 	for (int i = 0; i < Data->Value; i++)
 	{
@@ -2912,7 +2930,18 @@ void ReceiveCreateMonsterViewport(BYTE* ReceiveBuffer)
 		int TeleportFlag = (Data2->KeyH & 0x40) >> 6;
 
 		Key &= 0x7FFF;
+		const auto createStart = profile ? Clock::now() : Clock::time_point{};
 		CHARACTER* pCharacter = CreateMonster(Type, Data2->PositionX, Data2->PositionY, Key);
+		if (profile)
+		{
+			const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - createStart).count();
+			createMs += elapsed;
+			if (elapsed > longestCreateMs)
+			{
+				longestCreateMs = elapsed;
+				longestCreateType = Type;
+			}
+		}
 
 		if (pCharacter != NULL)
 		{
@@ -3009,19 +3038,38 @@ void ReceiveCreateMonsterViewport(BYTE* ReceiveBuffer)
 				iDefaultWall = TW_NOMOVE;
 			}
 
-			else if (PathFinding2(pCharacter->PositionX, pCharacter->PositionY, Data2->TargetX, Data2->TargetY, &pCharacter->Path, 0.0f, iDefaultWall))
-			{
-				pCharacter->Movement = true;
-			}
 			else
 			{
-				pCharacter->Movement = false;
+				const auto pathStart = profile ? Clock::now() : Clock::time_point{};
+				pCharacter->Movement = PathFinding2(pCharacter->PositionX, pCharacter->PositionY,
+					Data2->TargetX, Data2->TargetY, &pCharacter->Path, 0.0f, iDefaultWall) ? true : false;
+				if (profile)
+				{
+					++pathCalls;
+					pathMs += std::chrono::duration<double, std::milli>(Clock::now() - pathStart).count();
+				}
 			}
 		}
 
-		g_ConsoleDebug->Write(MCD_RECEIVE, "0x13 [ReceiveCreateMonsterViewport(Type : %d | Key : %d)]", Type, Key);
-
 		Offset += (sizeof(PCREATE_MONSTER) - (sizeof(BYTE) * (MAX_BUFF_SLOT_INDEX - Data2->s_BuffCount)));
+	}
+	g_ConsoleDebug->Write(MCD_RECEIVE, "0x13 [ReceiveCreateMonsterViewport(%d)]", Data->Value);
+	if (profile)
+	{
+		const double workMs = std::chrono::duration<double, std::milli>(Clock::now() - packetStart).count();
+		const DWORD now = GetTickCount();
+		static DWORD lastLog = 0;
+		if (workMs >= 8.0 && (lastLog == 0 || now - lastLog >= 500))
+		{
+			lastLog = now;
+			if (FILE* log = std::fopen("MonsterViewportSpikes.log", "a"))
+			{
+				std::fprintf(log, "Time=%lu PID=%lu World=%d Monsters=%u WorkMs=%.2f CreateMs=%.2f LongestCreateMs=%.2f LongestCreateType=%u PathCalls=%u PathMs=%.2f OtherMs=%.2f\n",
+					now, GetCurrentProcessId(), World, static_cast<unsigned>(Data->Value),
+					workMs, createMs, longestCreateMs, longestCreateType, pathCalls, pathMs, workMs - createMs - pathMs);
+				std::fclose(log);
+			}
+		}
 	}
 }
 
@@ -6197,6 +6245,7 @@ void ReceiveCreateItemViewport(BYTE* ReceiveBuffer)
 		if (Key < 0 || Key >= MAX_ITEMS)
 			Key = 0;
 
+		IndependentTierView::Get().groundTiers.erase(Key);
 		Items[Key].Key = Key;
 		CreateItem(&Items[Key], Data2->Item, Position, CreateFlag);
 		SEASON3B::g_HuntLog.OnGroundDrop(Items[Key].Item.Type, (unsigned int)Items[Key].Item.Level, Data2->PositionX, Data2->PositionY);
@@ -6251,7 +6300,10 @@ void ReceiveGetItem(BYTE* ReceiveBuffer)
 			if (Data->Result != GET_ITEM_MULTI)
 			{
 				if (Data->Result >= MAX_EQUIPMENT_INDEX && Data->Result < MAX_MY_INVENTORY_INDEX)
+				{
+					IndependentTierView::Get().Invalidate(Data->Result);
 					g_pMyInventory->InsertItem(Data->Result - MAX_EQUIPMENT_INDEX, Data->Item);
+				}
 			}
 
 			char szItem[64] = { 0, };
@@ -6387,6 +6439,7 @@ BOOL ReceiveEquipmentItem(BYTE* ReceiveBuffer, BOOL bEncrypted)
 				}
 				else if (Data->SubCode == REQUEST_EQUIPMENT_STORAGE)
 				{
+					IndependentTierView::Get().Invalidate(IndependentTierViewProtocol::WarehouseBase + Data->Index);
 					g_pStorageInventory->ProcessToReceiveStorageItems(Data->Index, Data->Item);
 				}
 				else if (Data->SubCode == 23) //-- MixExpansion
@@ -6462,6 +6515,7 @@ BOOL ReceiveEquipmentItem(BYTE* ReceiveBuffer, BOOL bEncrypted)
 void ReceiveModifyItem(BYTE* ReceiveBuffer)
 {
 	LPPHEADER_DEFAULT_SUBCODE_ITEM Data = (LPPHEADER_DEFAULT_SUBCODE_ITEM)ReceiveBuffer;
+	IndependentTierView::Get().Invalidate(Data->Index);
 
 	if (SEASON3B::CNewUIInventoryCtrl::GetPickedItem())
 		SEASON3B::CNewUIInventoryCtrl::DeletePickedItem();
@@ -6722,6 +6776,7 @@ void ReceiveBuy(BYTE* ReceiveBuffer)
 void ReceiveSell(BYTE* ReceiveBuffer)
 {
 	LPPRECEIVE_GOLD Data = (LPPRECEIVE_GOLD)ReceiveBuffer;
+	g_pNPCShop->SetSellingItem(false);
 
 	if (Data->Flag != 0)
 	{
@@ -6744,8 +6799,6 @@ void ReceiveSell(BYTE* ReceiveBuffer)
 			CharacterMachine->Gold = Data->Gold;
 
 			PlayBuffer(SOUND_GET_ITEM01);
-
-			g_pNPCShop->SetSellingItem(false);
 		}
 	}
 	else
@@ -7292,11 +7345,13 @@ void ReceivePartyList(BYTE* ReceiveBuffer)
 {
 	LPPRECEIVE_PARTY_LISTS Data = (LPPRECEIVE_PARTY_LISTS)ReceiveBuffer;
 	int Offset = sizeof(PRECEIVE_PARTY_LISTS);
+	ZeroMemory(Party, sizeof(Party));
 	PartyNumber = min((int)Data->Count, MAX_PARTYS);
 	for (int i = 0; i < PartyNumber; i++)
 	{
 		LPPRECEIVE_PARTY_LIST Data2 = (LPPRECEIVE_PARTY_LIST)(ReceiveBuffer + Offset);
 		PARTY_t* p = &Party[i];
+		p->index = -2;
 		memcpy(p->Name, Data2->ID, MAX_ID_SIZE);
 		p->Name[MAX_ID_SIZE] = NULL;
 		p->Number = Data2->Number;
@@ -7339,30 +7394,11 @@ void ReceivePartyInfo(BYTE* ReceiveBuffer)
 void ReceivePartyLeave(BYTE* ReceiveBuffer)
 {
 	PartyNumber = 0;
-	g_pChatListBox->AddText("", GlobalText[502], SEASON3B::TYPE_ERROR_MESSAGE); //Gi?i t�n Nh�m
-
-	if (g_iFollowCharacter >= 0)
-	{
-		bool IsParty = false;
-		CHARACTER* c = gmCharacters->GetCharacter(g_iFollowCharacter);
-
-		if (c)
-		{
-			for (int i = 0; i < PartyNumber; ++i)
-			{
-				if (strcmp(Party[i].Name, c->ID) == NULL && strlen(Party[i].Name) == strlen(c->ID))
-				{
-					IsParty = true;
-				}
-			}
-		}
-
-		if (IsParty == false)
-		{
-			g_iFollowCharacter = -1;
-		}
-	}
+	ZeroMemory(Party, sizeof(Party));
+	g_iFollowCharacter = -1;
+	g_pChatListBox->AddText("", GlobalText[502], SEASON3B::TYPE_ERROR_MESSAGE);
 }
+
 
 void ReceivePartyGetItem(BYTE* ReceiveBuffer) // tin nh?n nh?t item khi pt
 {
@@ -12339,7 +12375,11 @@ void ReceiveCrywolfAltarContract(BYTE* ReceiveBuffer)
 		//		M34CryWolf1st::Set_Message_Box(4,1,0);
 		SEASON3B::CreateMessageBox(MSGBOX_LAYOUT_CLASS(SEASON3B::CCry_Wolf_Set_Temple));
 
-		M34CryWolf1st::Check_AltarState(Key - 316, pData->btAltarState);
+		CHARACTER* altar = gmCharacters->GetCharacter(FindCharacterIndex(Key));
+		if (altar && altar->Object.Live && altar->Object.Type >= MODEL_CRYWOLF_ALTAR1 && altar->Object.Type <= MODEL_CRYWOLF_ALTAR5)
+		{
+			M34CryWolf1st::Check_AltarState(altar->Object.Type - MODEL_CRYWOLF_ALTAR1 + 1, pData->btAltarState);
+		}
 
 		g_CharacterRegisterBuff((&Hero->Object), eBuff_CrywolfHeroContracted);
 
@@ -12644,15 +12684,24 @@ void DataSend(BYTE* byData, DWORD size) // OK
 	spe.Send();
 }
 
-void ProtocolCompiler(CWsctlc* pSocketClient, int iTranslation, int iParam)
+static void ProcessQueuedProtocol(CWsctlc* pSocketClient, int iTranslation, int iParam,
+    std::chrono::milliseconds budget)
 {
-	//if(CurrentProtocolState >= RECEIVE_JOIN_MAP_SERVER)
-	//	return;
 	int Size = 0;
 	int HeadCode = 0;
+    using Clock = std::chrono::steady_clock;
+    const bool limited = budget.count() > 0;
+    const auto deadline = limited ? Clock::now() + budget : Clock::time_point{};
+    static const bool profilePackets = GetPrivateProfileIntA("Renderer", "Stats", 0, ".\\config.ini") != 0;
+    const bool profile = limited && profilePackets;
+    bool firstPacket = true;
 
-	while (1)
+    while (firstPacket || !limited || Clock::now() < deadline)
 	{
+        firstPacket = false;
+        const auto packetStart = profile ? Clock::now() : Clock::time_point{};
+        // Check the budget before dequeuing. A packet always finishes on this
+        // thread and later packets stay in FIFO order for the next loop.
 		BYTE* ReceiveBuffer = pSocketClient->GetReadMsg();
 
 		if (ReceiveBuffer == NULL)
@@ -12766,8 +12815,38 @@ void ProtocolCompiler(CWsctlc* pSocketClient, int iTranslation, int iParam)
 				}
 				break;
 			}
+
+            if (profile)
+            {
+                const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - packetStart).count();
+                static DWORD lastSlowPacket = 0;
+                if (elapsed >= 8.0)
+                {
+                    const DWORD now = GetTickCount();
+                    if (lastSlowPacket == 0 || now - lastSlowPacket >= 1000)
+                    {
+                        lastSlowPacket = now;
+                        if (FILE* log = std::fopen("SlowGamePacket.log", "a"))
+                        {
+                            std::fprintf(log, "Time=%lu PID=%lu World=%d HeadCode=0x%02X Bytes=%d WorkMs=%.2f\n",
+                                now, GetCurrentProcessId(), World, static_cast<unsigned>(HeadCode), Size, elapsed);
+                            std::fclose(log);
+                        }
+                    }
+                }
+            }
 		}
 	}
+}
+
+void ProtocolCompiler(CWsctlc* pSocketClient, int iTranslation, int iParam)
+{
+    ProcessQueuedProtocol(pSocketClient, iTranslation, iParam, std::chrono::milliseconds::zero());
+}
+
+void ProcessGamePacketsForFrame()
+{
+    ProcessQueuedProtocol(&SocketClient, 0, 0, std::chrono::milliseconds(4));
 }
 
 bool ReceiveRegistedLuckyCoin(BYTE* ReceiveBuffer)
@@ -13957,25 +14036,54 @@ void settings_invasion_kill(BYTE* ReceiveBuffer)
 	}
 }
 
-void settings_invasion_manager(BYTE* ReceiveBuffer)
+void settings_invasion_manager(BYTE* ReceiveBuffer, int size)
 {
-	LPPMSG_INVASION_DEFAULT_INFO Data = (LPPMSG_INVASION_DEFAULT_INFO)ReceiveBuffer;
+	if (!gmProtect->InvasionInfoTime || size < sizeof(PMSG_INVASION_DEFAULT_INFO))
+		return;
 
-	int Offset = sizeof(PMSG_INVASION_DEFAULT_INFO);
+	const auto* data = reinterpret_cast<const PMSG_INVASION_DEFAULT_INFO*>(ReceiveBuffer);
+	int offset = sizeof(PMSG_INVASION_DEFAULT_INFO);
+	if (data->Index < 0 || data->Index >= MAX_INVASION || data->RemainTime < 0 ||
+		data->count < 0 || data->count > (size - offset) / static_cast<int>(sizeof(INVASION_DEFAULT_MONSTER)))
+		return;
 
-	if (gmProtect->InvasionInfoTime)
+	char name[sizeof(data->Name) + 1] = {};
+	memcpy(name, data->Name, sizeof(data->Name));
+	GMInvasionManager->SetInvasion(data->Index, data->RemainTime, name);
+
+	for (int i = 0; i < data->count; ++i)
 	{
-		GMInvasionManager->SetInvasion(Data->Index, Data->RemainTime, Data->Name);
+		INVASION_DEFAULT_MONSTER monster;
+		memcpy(&monster, ReceiveBuffer + offset, sizeof(monster));
+		offset += sizeof(monster);
+		GMInvasionManager->SetMonsterCount(data->Index, monster.MonsterIndex, monster.Monster_Kill, monster.MonsterCount);
+	}
 
-		for (size_t i = 0; i < (size_t)Data->count; i++)
+	std::vector<INVASION_MAP_ZONE> zones;
+	if (data->RemainTime > 0 && size - offset >= 5 &&
+		ReceiveBuffer[offset] == 'M' && ReceiveBuffer[offset + 1] == 'Z' && ReceiveBuffer[offset + 2] == 1)
+	{
+		const int count = ReceiveBuffer[offset + 3] | (ReceiveBuffer[offset + 4] << 8);
+		offset += 5;
+		if (count <= (size - offset) / 7)
 		{
-			LP_INVASION_DEFAULT_MONSTER Data2 = (LP_INVASION_DEFAULT_MONSTER)(ReceiveBuffer + Offset);
-
-			GMInvasionManager->SetMonsterCount(Data->Index, Data2->MonsterIndex, Data2->Monster_Kill, Data2->MonsterCount);
-
-			Offset += sizeof(INVASION_DEFAULT_MONSTER);
+			const int flags = offset + count * 7;
+			const bool hasBossFlags = size - flags >= count + 2 &&
+				ReceiveBuffer[flags] == 'B' && ReceiveBuffer[flags + 1] == 'Z';
+			for (int i = 0; i < count; ++i, offset += 7)
+			{
+				const BYTE* bytes = ReceiveBuffer + offset;
+				const WORD total = static_cast<WORD>(bytes[3] | (bytes[4] << 8));
+				const WORD alive = static_cast<WORD>(bytes[5] | (bytes[6] << 8));
+				if (total && alive <= total)
+				{
+					const bool bossAlive = alive && hasBossFlags && ReceiveBuffer[flags + 2 + i] == 1;
+					zones.push_back({bytes[0], bytes[1], bytes[2], total, alive, bossAlive});
+				}
+			}
 		}
 	}
+	GMInvasionManager->SetMapZones(data->Index, zones);
 }
 #include "Protocol.h"
 BOOL TranslateProtocol(int HeadCode, BYTE* ReceiveBuffer, int Size, BOOL bEncrypted)
@@ -14129,6 +14237,9 @@ BOOL TranslateProtocol(int HeadCode, BYTE* ReceiveBuffer, int Size, BOOL bEncryp
 
 		switch (subcode)
 		{
+        case 0x6D:
+            WaterWorld::Receive(ReceiveBuffer, Size);
+            break;
 		case 0x00: //receive characters list
 			ReceiveCharacterList(ReceiveBuffer);
 			break; 
@@ -14221,8 +14332,8 @@ BOOL TranslateProtocol(int HeadCode, BYTE* ReceiveBuffer, int Size, BOOL bEncryp
 		case 0xE2:
 		{
 			// Mesmo formato F3:E2 do Pegasus: valores reais de HP/SD,
-			// respectivos maximos e nivel. Look 0 usa o mesmo sistema do Look 4.
-			if ((gmProtect->LookAndFeel == 0 || gmProtect->LookAndFeel == 4) && ReceiveBuffer[0] == 0xC2)
+			// respectivos maximos e nivel, independentemente do estilo da HUD.
+			if (ReceiveBuffer[0] == 0xC2)
 			{
 				struct LOOK4_HEALTH_WIRE
 				{
@@ -14242,6 +14353,18 @@ BOOL TranslateProtocol(int HeadCode, BYTE* ReceiveBuffer, int Size, BOOL bEncryp
 				{
 					const int available = (packetSize - headerSize) / sizeof(LOOK4_HEALTH_WIRE);
 					const int count = min((int)message->count, available);
+					static const bool trace = GetPrivateProfileIntA("Renderer", "HeadStatusTrace", 0, ".\\config.ini") != 0;
+					static DWORD lastTrace = 0;
+					const DWORD now = GetTickCount();
+					if (trace && (lastTrace == 0 || now - lastTrace >= 5000))
+					{
+						lastTrace = now;
+						if (FILE* log = fopen("HeadStatusTrace.log", "a"))
+						{
+							fprintf(log, "F3:E2 bytes=%d count=%d decoded=%d\n", packetSize, (int)message->count, count);
+							fclose(log);
+						}
+					}
 					for (int entry = 0; entry < count; ++entry)
 					{
 						LOOK4_HEALTH_WIRE health;
@@ -14668,6 +14791,24 @@ BOOL TranslateProtocol(int HeadCode, BYTE* ReceiveBuffer, int Size, BOOL bEncryp
 	case 0x64:
 		ReceiveGuildWarScore(ReceiveBuffer);
 		break;
+	case 0xAD:
+	{
+		struct BossRankingPacket
+		{
+			PBMSG_HEADER header;
+			WORD monsterClass;
+			BYTE count;
+			SEASON3B::BOSS_RANKING_ENTRY entries[MAX_BOSS_RANKING];
+		};
+		static_assert(sizeof(BossRankingPacket) == 88, "Boss ranking packet layout");
+		if (Size == sizeof(BossRankingPacket) && ReceiveBuffer[0] == 0xC1 && SEASON3B::g_pBossRanking)
+		{
+			BossRankingPacket packet;
+			memcpy(&packet, ReceiveBuffer, sizeof(packet));
+			SEASON3B::g_pBossRanking->ReceiveRanking(packet.monsterClass, packet.count, packet.entries);
+		}
+		break;
+	}
 	case 0xAE:
 		ReceiveHelperDataRecv(ReceiveBuffer);
 		break;
@@ -15073,7 +15214,7 @@ BOOL TranslateProtocol(int HeadCode, BYTE* ReceiveBuffer, int Size, BOOL bEncryp
 			settings_invasion_kill(ReceiveBuffer);
 			break;
 		case 0x3F:
-			settings_invasion_manager(ReceiveBuffer);
+			settings_invasion_manager(ReceiveBuffer, Size);
 			break;
 		}
 	}

@@ -651,7 +651,7 @@ bool SEASON3B::CNewUISystem::LoadMainSceneInterface()
 
 	m_NewUIRankTop = new CNewUIRankingTop;
 
-	if (m_NewUIRankTop->Create(m_pNewUIMng, PositionX_The_Mid(366), 100) == false)
+	if (m_NewUIRankTop->Create(m_pNewUIMng, PositionX_The_Mid(400), 100) == false)
 	{
 		return false;
 	}
@@ -1024,6 +1024,7 @@ void SEASON3B::CNewUISystem::Show(DWORD dwKey)
 			break;
 		case SEASON3B::INTERFACE_BLOODCASTLE:
 			HideAllGroupA();
+			g_pEnterBloodCastle->SetPos(WinOpen1, 0);
 			g_pEnterBloodCastle->OpenningProcess();
 			break;
 		case SEASON3B::INTERFACE_PURCHASESHOP_INVENTORY:
@@ -1043,6 +1044,7 @@ void SEASON3B::CNewUISystem::Show(DWORD dwKey)
 			break;
 		case SEASON3B::INTERFACE_DEVILSQUARE:
 			HideAllGroupA();
+			g_pEnterDevilSquare->SetPos(WinOpen1, 0);
 			g_pEnterDevilSquare->OpenningProcess();
 			break;
 		case SEASON3B::INTERFACE_CATAPULT:
@@ -2006,7 +2008,7 @@ bool SEASON3B::CNewUISystem::Render()
 	// "aparecer ao atacar / sumir 3s depois" e toda interna a classe,
 	// disparada por ReceiveRanking() (chamado em outro lugar, ao
 	// processar o pacote do servidor).
-	if (SEASON3B::g_pBossRanking && gmProtect->BossRankingEnable)
+	if (SEASON3B::g_pBossRanking)
 	{
 		SEASON3B::g_pBossRanking->UpdateMouseEvent();
 		SEASON3B::g_pBossRanking->Render();
@@ -2062,6 +2064,7 @@ void SEASON3B::CNewUISystem::RenderFrameUpdate(double WindowsX, double WindowsY)
 		SEASON3B::INTERFACE_BLOODCASTLE_TIME,
 		SEASON3B::INTERFACE_CHAOSCASTLE_TIME,
 		SEASON3B::INTERFACE_BATTLE_SOCCER_SCORE,
+		SEASON3B::INTERFACE_RANKING_TOP,
 		SEASON3B::INTERFACE_MAINFRAME,
 		SEASON3B::INTERFACE_MASTER_LEVEL,
 		SEASON3B::INTERFACE_GOLD_BOWMAN,

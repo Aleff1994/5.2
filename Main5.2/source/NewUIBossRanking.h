@@ -21,8 +21,8 @@ namespace SEASON3B
 
 		// Chamado quando recebe o pacote do servidor (so chega
 		// enquanto alguem esta causando dano no boss). Cada chamada
-		// "renova" a exibicao por mais 3 segundos.
-		void ReceiveRanking(WORD MonsterClass, BYTE Count, BOSS_RANKING_ENTRY* pEntries);
+		// "renova" a exibicao por mais 6 segundos.
+		void ReceiveRanking(WORD MonsterClass, BYTE Count, const BOSS_RANKING_ENTRY* pEntries);
 
 		// Chamado todo frame, antes do Render (drag + checagem do timeout)
 		bool UpdateMouseEvent();
@@ -31,6 +31,7 @@ namespace SEASON3B
 		void Render();
 
 	private:
+		bool               m_bEnabled;
 		bool               m_bActive;
 		WORD               m_byMonsterClass;
 		BYTE               m_byCount;

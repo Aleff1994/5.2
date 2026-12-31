@@ -158,6 +158,7 @@ namespace SEASON3B
 		void ApplyLaf0Settings();
 		void RenderProTabContents();
 		bool UpdateProTabMouseEvent();
+		bool MatrixMenu(bool input);
 		void SetProTab(int tab);
 		void CycleFpsLimit();
 		void SaveInterfaceScale();

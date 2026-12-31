@@ -8,6 +8,7 @@
 #include "ZzzBMD.h"
 #include "zzzlodterrain.h"
 #include "ZzzScene.h"
+#include "ZzzCharacter.h"
 #include "zzzEffect.h"
 #include "zzzAi.h"
 #include "zzzOpenData.h"
@@ -691,9 +692,9 @@ void MoveBigMon(OBJECT* o)
 		o->Live = false;
 }
 
-void CreateMonsterSkill_ReduceDef(OBJECT* o, double AttackTime, BYTE time, float Height)
+void CreateMonsterSkill_ReduceDef(OBJECT* o, const steady_clock_& AttackTime, BYTE time, float Height, int effectCount)
 {
-	if (AttackTime >= time)
+	if (AttackTime == time)
 	{
 		vec3_t Angle, Light, Position, p;
 
@@ -702,9 +703,9 @@ void CreateMonsterSkill_ReduceDef(OBJECT* o, double AttackTime, BYTE time, float
 		VectorCopy(o->Position, Position);
 
 		Position[2] += Height;
-		for (int i = 0; i < 3; i++)
+		for (int i = 0; i < effectCount; i++)
 		{
-			Vector(0.f, 0.f, i * 120.f, Angle);
+			Vector(0.f, 0.f, i * (360.f / effectCount), Angle);
 			CreateEffect(MODEL_SKULL, Position, Angle, Light, 1, o);
 		}
 
@@ -712,9 +713,9 @@ void CreateMonsterSkill_ReduceDef(OBJECT* o, double AttackTime, BYTE time, float
 	}
 }
 
-void CreateMonsterSkill_Poison(OBJECT* o, double AttackTime, BYTE time)
+void CreateMonsterSkill_Poison(OBJECT* o, const steady_clock_& AttackTime, BYTE time, int effectCount)
 {
-	if (AttackTime >= time)
+	if (AttackTime == time)
 	{
 		float  Matrix[3][4];
 		vec3_t Angle, Light, Position, p;
@@ -722,26 +723,26 @@ void CreateMonsterSkill_Poison(OBJECT* o, double AttackTime, BYTE time)
 		Vector(0.f, 0.f, (float)(rand() % 360), Angle);
 		Vector(0.f, 300.f, 0.f, p);
 		Vector(0.8f, 0.5f, 0.1f, Light);
-		for (int i = 0; i < 5; i++)
+		for (int i = 0; i < effectCount; i++)
 		{
-			Angle[2] += 72.f;
+			Angle[2] += 360.f / effectCount;
 			AngleMatrix(Angle, Matrix);
 			VectorRotate(p, Matrix, Position);
 			VectorAdd(o->Position, Position, Position);
 
-			CreateEffectSync(MODEL_FIRE, Position, o->Angle, Light, 8, NULL, 0);
+			CreateEffect(MODEL_FIRE, Position, o->Angle, Light, 8, NULL, 0);
 		}
 
 		PlayBuffer(SOUND_GREAT_POISON);
 	}
 }
 
-void CreateMonsterSkill_Summon(OBJECT* o, double AttackTime, BYTE time)
+void CreateMonsterSkill_Summon(OBJECT* o, const steady_clock_& AttackTime, BYTE time)
 {
-	if (AttackTime >= time)
+	if (AttackTime == time)
 	{
-		CreateEffectSync(MODEL_CIRCLE, o->Position, o->Angle, o->Light, 3, o);
-		CreateEffectSync(MODEL_CIRCLE_LIGHT, o->Position, o->Angle, o->Light, 4);
+		CreateEffect(MODEL_CIRCLE, o->Position, o->Angle, o->Light, 3, o);
+		CreateEffect(MODEL_CIRCLE_LIGHT, o->Position, o->Angle, o->Light, 4);
 	}
 }
 
@@ -1115,16 +1116,16 @@ bool AttackEffect_HellasMonster(CHARACTER* c, CHARACTER* tc, OBJECT* o, OBJECT* 
 		case Skill_Fire_Slash_Strengthener:
 		case Skill_Fire_Slash_Mastery:
 		case Skill_Fire_Slash:
-			CreateMonsterSkill_ReduceDef(o, (double)c->AttackTime, 13, 200.f);
+			CreateMonsterSkill_ReduceDef(o, c->AttackTime, 13, 200.f);
 			break;
 
 		case AT_SKILL_POISON:
 		case Skill_Poison_Strengthener:
-			CreateMonsterSkill_Poison(o, (double)c->AttackTime, 13);
+			CreateMonsterSkill_Poison(o, c->AttackTime, 13);
 			break;
 
 		case AT_SKILL_MONSTER_SUMMON:
-			CreateMonsterSkill_Summon(o, (double)c->AttackTime, 13);
+			CreateMonsterSkill_Summon(o, c->AttackTime, 13);
 			break;
 
 		case AT_SKILL_MONSTER_MAGIC_DEF:
@@ -1290,16 +1291,16 @@ bool AttackEffect_HellasMonster(CHARACTER* c, CHARACTER* tc, OBJECT* o, OBJECT* 
 		case Skill_Fire_Slash_Strengthener:
 		case Skill_Fire_Slash_Mastery:
 		case Skill_Fire_Slash:
-			CreateMonsterSkill_ReduceDef(o, (double)c->AttackTime, 13, 200.f);
+			CreateMonsterSkill_ReduceDef(o, c->AttackTime, 13, 200.f);
 			break;
 
 		case AT_SKILL_POISON:
 		case Skill_Poison_Strengthener:
-			CreateMonsterSkill_Poison(o, (double)c->AttackTime, 13);
+			CreateMonsterSkill_Poison(o, c->AttackTime, 13);
 			break;
 
 		case AT_SKILL_MONSTER_SUMMON:
-			CreateMonsterSkill_Summon(o, (double)c->AttackTime, 13);
+			CreateMonsterSkill_Summon(o, c->AttackTime, 13);
 			break;
 
 		case AT_SKILL_MONSTER_MAGIC_DEF:
@@ -1344,15 +1345,17 @@ bool AttackEffect_HellasMonster(CHARACTER* c, CHARACTER* tc, OBJECT* o, OBJECT* 
 		case Skill_Fire_Slash_Strengthener:
 		case Skill_Fire_Slash_Mastery:
 		case Skill_Fire_Slash:
-			CreateMonsterSkill_ReduceDef(o, (double)c->AttackTime, 13, 200.f);
+			if (c->AttackTime == 13)
+				CreateMonsterSkill_ReduceDef(o, c->AttackTime, 13, 200.f, ShouldReduceBossSkillLayers(o) ? 2 : 3);
 			break;
 		case AT_SKILL_POISON:
 		case Skill_Poison_Strengthener:
-			CreateMonsterSkill_Poison(o, (double)c->AttackTime, 13);
+			if (c->AttackTime == 13)
+				CreateMonsterSkill_Poison(o, c->AttackTime, 13, ShouldReduceBossSkillLayers(o) ? 3 : 5);
 			break;
 
 		case AT_SKILL_MONSTER_SUMMON:
-			CreateMonsterSkill_Summon(o, (double)c->AttackTime, 13);
+			CreateMonsterSkill_Summon(o, c->AttackTime, 13);
 			break;
 
 		case AT_SKILL_MONSTER_MAGIC_DEF:
@@ -1436,7 +1439,7 @@ bool MoveHellasMonsterVisual(OBJECT* o, BMD* b)
 		return true;
 
 	case MODEL_MONSTER01 + 64:
-		if (rand() % 2 == 0)
+		if (rand() % (ShouldReduceBossSkillLayers(o) ? 5 : 2) == 0)
 		{
 			Vector(2.f, 30.f, 0.f, p);
 			b->TransformPosition(o->BoneTransform[6], p, Position, true);
@@ -1710,11 +1713,10 @@ bool RenderHellasMonsterVisual(CHARACTER* c, OBJECT* o, BMD* b)
 				if (o->LifeTime == 100 && o->AnimationFrame > 5.0f)
 				{
 					o->LifeTime = 101;
-
 					vec3_t Position;
 					Vector(0.f, 0.f, 0.f, p);
 					b->TransformPosition(o->BoneTransform[49], p, Position, true);
-					Position[2] = 400;
+					Position[2] = 400.f;
 					CreateEffect(MODEL_CUNDUN_SKILL, Position, o->Angle, o->Light, 1);
 				}
 				if (o->LifeTime == 101 && o->AnimationFrame > 6.0f)
@@ -1724,28 +1726,35 @@ bool RenderHellasMonsterVisual(CHARACTER* c, OBJECT* o, BMD* b)
 					vec3_t Position, Angle;
 					Vector(0.f, 0.f, 0.f, p);
 					b->TransformPosition(o->BoneTransform[49], p, Position, true);
-					Position[2] = 400;
 					Angle[0] = 0;
 					Angle[1] = 0;
 
-					for (i = 0; i < 24; ++i)
+					// Emit one moving flame trail per direction.
+					const int trailCount = ShouldReduceBossSkillLayers(o) ? 6 : 12;
+					for (i = 0; i < trailCount; ++i)
 					{
-						Angle[2] = (float)(i * 30);
-						CreateJoint(BITMAP_JOINT_SPIRIT2, Position, Position, Angle, 14, NULL, 100.f, 0, 0);
+						Angle[2] = o->Angle[2] + i * (360.f / trailCount);
+						CreateJoint(BITMAP_JOINT_SPIRIT2, Position, Position, Angle, 29, NULL, 100.f, 0, 0);
 					}
-					if (gMapManager->InHellas())
+					// A single ring rises from the impact on both land and water.
+					const int ringCount = trailCount * 2;
+					constexpr float ringRadius = 64.f;
+					vec3_t flamePosition, flameLight;
+					Vector(1.f, 0.65f, 0.30f, flameLight);
+					for (int flame = 0; flame < ringCount; ++flame)
 					{
-						AddWaterWave((c->PositionX), (c->PositionY), 2, 2000);
+						const float heading = flame * (2.f * Q_PI / ringCount);
+						Vector(o->Position[0] + cosf(heading) * ringRadius,
+							o->Position[1] + sinf(heading) * ringRadius,
+							o->Position[2] + 20.f, flamePosition);
+						CreateParticleSync(BITMAP_FIRE, flamePosition, o->Angle, flameLight, 7, 1.f);
 					}
 				}
 				if (o->LifeTime == 102 && o->AnimationFrame > 9.0f)
 				{
 					o->LifeTime = 103;
-					if (gMapManager->InHellas())
-					{
-						AddWaterWave((c->PositionX), (c->PositionY), 2, 2000);
-					}
 				}
+
 				if (o->AnimationFrame > 6.0f)
 				{
 					EarthQuake = (float)(rand() % 16 - 16) * 0.1f;
@@ -2097,12 +2106,12 @@ bool RenderHellasMonsterObjectMesh(OBJECT* o, BMD* b)
 				BeginLegacyMeshArrayBatch();
 #endif
 				Vector(0.4f, 0.4f, 0.3f, b->BodyLight);
-				b->RenderMesh(1, RENDER_CHROME | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-				b->RenderMesh(2, RENDER_CHROME | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-				b->RenderMesh(3, RENDER_CHROME | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-				b->RenderMesh(4, RENDER_CHROME | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-				b->RenderMesh(5, RENDER_CHROME | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-				b->RenderMesh(6, RENDER_CHROME | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+				const bool reducedBossLayers = ShouldReduceBossSkillLayers(o);
+				const int chromeMeshStep = reducedBossLayers ? 2 : 1;
+				for (int mesh = 1; mesh <= 6; mesh += chromeMeshStep)
+				{
+					b->RenderMesh(mesh, RENDER_CHROME | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+				}
 
 				if (o->CurrentAction == MONSTER01_SHOCK)
 				{
@@ -2110,9 +2119,12 @@ bool RenderHellasMonsterObjectMesh(OBJECT* o, BMD* b)
 						(o->AnimationFrame > 8.0f && o->AnimationFrame < 11.0f))
 					{
 						b->RenderMesh(1, RENDER_TEXTURE | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-						b->RenderMesh(2, RENDER_TEXTURE | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-						b->RenderMesh(3, RENDER_TEXTURE | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
-						b->RenderMesh(5, RENDER_TEXTURE | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+						if (!reducedBossLayers)
+						{
+							b->RenderMesh(2, RENDER_TEXTURE | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+							b->RenderMesh(3, RENDER_TEXTURE | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+							b->RenderMesh(5, RENDER_TEXTURE | RENDER_BRIGHT, o->Alpha, o->BlendMesh, o->BlendMeshLight, o->BlendMeshTexCoordU, o->BlendMeshTexCoordV, o->HiddenMesh);
+						}
 					}
 				}
 #ifndef SHADER_VERSION_TEST

@@ -1,4 +1,4 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 #include "CGMProtect.h"
 #include "NewUIChatInputBox.h"
 #include "NewUIChatLogWindow.h"
@@ -212,7 +212,7 @@ void SEASON3B::CNewUIChatInputBox::SetWndPos(int x, int y)
 	else
 	{
 		m_WndPos.x = x;
-		m_WndPos.y = y;
+		m_WndPos.y = y - (gmProtect->LookAndFeel == 4 ? 24 : 0);
 		m_WndSize.cx = WND_WIDTH;
 		m_WndSize.cy = WND_HEIGHT;
 		this->SetTextPosition(m_WndPos.x + 72, m_WndPos.y + 30);
@@ -1007,7 +1007,24 @@ bool SEASON3B::CNewUIChatInputBox::RenderFrame()
 	{
 		RenderFrameX = m_WndPos.x;
 		RenderFrameY = m_WndPos.y;
-		SEASON3B::RenderImageF(IMAGE_INPUTBOX_BACK, RenderFrameX, RenderFrameY, (float)WND_WIDTH, (float)WND_HEIGHT, 0.0, 0.0, 281.f, 47.f);
+		if (gmProtect->LookAndFeel == 4)
+		{
+			glColor4f(0.34f, 0.38f, 0.44f, 0.95f);
+			RenderColor(RenderFrameX, RenderFrameY, WND_WIDTH, WND_HEIGHT);
+			glColor4f(0.045f, 0.07f, 0.105f, 0.96f);
+			RenderColor(RenderFrameX + 1.f, RenderFrameY + 1.f, WND_WIDTH - 2.f, WND_HEIGHT - 2.f);
+			glColor4f(0.23f, 0.28f, 0.34f, 1.f);
+			RenderColor(RenderFrameX + 1.f, RenderFrameY + 26.f, WND_WIDTH - 2.f, 1.f);
+			RenderColor(RenderFrameX + 66.f, RenderFrameY + 27.f, 1.f, WND_HEIGHT - 28.f);
+			EndRenderColor();
+			EnableAlphaTest();
+			glColor4f(1.f, 1.f, 1.f, 1.f);
+		}
+		else
+		{
+			RenderImageF(IMAGE_INPUTBOX_BACK, RenderFrameX, RenderFrameY, WND_WIDTH, WND_HEIGHT,
+				0.f, 0.f, 281.f, 47.f);
+		}
 
 		if (gmProtect->ChatEmoticon != 0)
 		{
@@ -1062,6 +1079,38 @@ bool SEASON3B::CNewUIChatInputBox::RenderFrame()
 void SEASON3B::CNewUIChatInputBox::RenderButtons()
 {
 #if MAIN_UPDATE > 303
+	if (gmProtect->LookAndFeel == 4)
+	{
+		const char* labels[] = { "Geral", "Grupo", "Guilda", "Gens", "Suss.", "Sist.", "Hist.", "Painel", "Tam.", "Opac." };
+		const int offsets[] = { 0, 27, 54, 81, 114, 141, 168, 200, 227, 254 };
+		const bool showFrame = m_pNewUIChatLogWnd->IsShowFrame();
+		const bool active[] = {
+			m_iInputMsgType == INPUT_CHAT_MESSAGE, m_iInputMsgType == INPUT_PARTY_MESSAGE,
+			m_iInputMsgType == INPUT_GUILD_MESSAGE, m_iInputMsgType == INPUT_GENS_MESSAGE,
+			m_bBlockWhisper, m_bOnlySystemMessage, m_bShowChatLog, showFrame, false, false
+		};
+		g_pRenderText->SetFont(g_hFont);
+		g_pRenderText->SetBgColor(0, 0, 0, 0);
+		for (int i = 0; i < (showFrame ? 10 : 8); ++i)
+		{
+			const int x = m_WndPos.x + offsets[i];
+			const int y = m_WndPos.y;
+			const bool hover = CheckMouseIn(x, y, 27, 26);
+			glColor4f(active[i] ? 0.30f : 0.09f, active[i] ? 0.23f : 0.13f,
+				active[i] ? 0.12f : 0.19f, hover ? 1.f : 0.85f);
+			RenderColor(x + 1, y + 2, 25, 22);
+			EndRenderColor();
+			EnableAlphaTest();
+			if (active[i] || hover)
+				g_pRenderText->SetTextColor(255, 224, 163, 255);
+			else
+				g_pRenderText->SetTextColor(209, 219, 232, 255);
+			g_pRenderText->RenderText(x, y + 7, labels[i], 27, 0, RT3_SORT_CENTER);
+		}
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+		return;
+	}
+
 	RenderImage(IMAGE_INPUTBOX_NORMAL_ON + m_iInputMsgType, m_WndPos.x + 27 * m_iInputMsgType, m_WndPos.y, 27, 26);
 
 	if (m_bBlockWhisper)

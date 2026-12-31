@@ -2,6 +2,10 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "Look2MatrixSettings.h"
+#include <unordered_map>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include "ZzzOpenglUtil.h"
 #include "ZzzTexture.h"
 #include "ZzzBMD.h"
@@ -36,7 +40,7 @@ typedef void (__cdecl *NEON_ProcessBitmap_t)(NEON_UI_BITMAP_INFO* info);
 static NEON_ProcessBitmap_t g_NeonProcessBitmap = NULL;
 static bool g_NeonEditorChecked = false;
 
-static void NeonEditor_ProcessBitmap(NEON_UI_BITMAP_INFO* info)
+static void PrepareBitmapEditor()
 {
     if (!g_NeonEditorChecked)
     {
@@ -44,7 +48,7 @@ static void NeonEditor_ProcessBitmap(NEON_UI_BITMAP_INFO* info)
         HMODULE h = LoadLibraryA("NeonLiveEditor.dll");
         if (h) g_NeonProcessBitmap = (NEON_ProcessBitmap_t)GetProcAddress(h, "NeonProcessBitmap");
     }
-    if (g_NeonProcessBitmap) g_NeonProcessBitmap(info);
+
 }
 
 
@@ -356,7 +360,7 @@ namespace
         GLint BaseMin;
         int AppliedOptions;
     };
-    std::map<GLuint, RuntimeTextureFilterState> g_RuntimeTextureFilters;
+    std::unordered_map<GLuint, RuntimeTextureFilterState> g_RuntimeTextureFilters;
     HGLRC g_TextureFilterContext = NULL;
     bool g_TextureAnisotropySupported = false;
     GLfloat g_TextureMaxAnisotropy = 1.0f;
@@ -398,7 +402,9 @@ static void ApplyRuntimeTextureFilter(GLuint texture)
     CheckTextureFilterContext();
     const bool linear = g_pOption->IsLinearFilterEnabled();
     const bool anisotropy = g_pOption->IsAnisotropyEnabled();
-    const int options = (linear ? 1 : 0) | (anisotropy ? 2 : 0);
+    const int matrixAnisotropy = Look2Matrix::Active() ? Look2Matrix::Current().maxAnisotropy : 0;
+    const bool limited = anisotropy && matrixAnisotropy > 0;
+    const int options = (linear ? 1 : 0) | (anisotropy ? 2 : 0) | (limited ? matrixAnisotropy << 2 : 0);
     auto it = g_RuntimeTextureFilters.find(texture);
     if (it == g_RuntimeTextureFilters.end())
     {
@@ -419,7 +425,7 @@ static void ApplyRuntimeTextureFilter(GLuint texture)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
     if (g_TextureAnisotropySupported)
         glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT,
-            anisotropy ? g_TextureMaxAnisotropy : 1.0f);
+            anisotropy ? (limited ? (std::min)(g_TextureMaxAnisotropy, (float)matrixAnisotropy) : g_TextureMaxAnisotropy) : 1.0f);
     state.AppliedOptions = options;
 }
 
@@ -567,13 +573,51 @@ void DisableTexture(bool AlphaTest)
 	}
 }
 
+namespace
+{
+	bool modelStateScopeActive = false;
+	int modelBlendEnabled = -1;
+	int modelFogEnabled = -1;
+
+	void SetModelCapability(GLenum capability, bool enabled, int& saved)
+	{
+		if (modelStateScopeActive && saved == static_cast<int>(enabled))
+			return;
+		if (enabled)
+			glEnable(capability);
+		else
+			glDisable(capability);
+		if (modelStateScopeActive)
+			saved = static_cast<int>(enabled);
+	}
+
+	void SetModelBlendEnabled(bool enabled)
+	{
+		SetModelCapability(GL_BLEND, enabled, modelBlendEnabled);
+	}
+
+	void SetModelFogEnabled(bool enabled)
+	{
+		SetModelCapability(GL_FOG, enabled, modelFogEnabled);
+	}
+}
+
+bool SetLegacyModelStateScope(bool active)
+{
+	const bool previous = modelStateScopeActive;
+	modelStateScopeActive = active;
+	modelBlendEnabled = -1;
+	modelFogEnabled = -1;
+	return previous;
+}
+
 void DisableAlphaBlend()
 {
 	if (AlphaBlendType != 0)
 	{
 		FlushSpriteArrayBatch();
 		AlphaBlendType = 0;
-		glDisable(GL_BLEND);
+		SetModelBlendEnabled(false);
 	}
 	EnableCullFace();
 	EnableDepthMask();
@@ -590,7 +634,7 @@ void DisableAlphaBlend()
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glEnable(GL_FOG);
+		SetModelFogEnabled(true);
 }
 
 void EnableAlphaTest(bool DepthMask)
@@ -599,7 +643,7 @@ void EnableAlphaTest(bool DepthMask)
 	{
 		FlushSpriteArrayBatch();
 		AlphaBlendType = 2;
-		glEnable(GL_BLEND);
+		SetModelBlendEnabled(true);
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	}
 	DisableCullFace();
@@ -620,7 +664,7 @@ void EnableAlphaTest(bool DepthMask)
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glEnable(GL_FOG);
+		SetModelFogEnabled(true);
 }
 
 void EnableAlphaBlend()
@@ -629,7 +673,7 @@ void EnableAlphaBlend()
 	{
 		FlushSpriteArrayBatch();
 		AlphaBlendType = 3;
-		glEnable(GL_BLEND);
+		SetModelBlendEnabled(true);
 		glBlendFunc(GL_ONE, GL_ONE);
 	}
 	DisableCullFace();
@@ -647,7 +691,7 @@ void EnableAlphaBlend()
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glDisable(GL_FOG);
+		SetModelFogEnabled(false);
 }
 
 void EnableAlphaBlendMinus()
@@ -656,7 +700,7 @@ void EnableAlphaBlendMinus()
 	{
 		FlushSpriteArrayBatch();
 		AlphaBlendType = 4;
-		glEnable(GL_BLEND);
+		SetModelBlendEnabled(true);
 		glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_COLOR);
 	}
 	DisableCullFace();
@@ -674,7 +718,7 @@ void EnableAlphaBlendMinus()
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glEnable(GL_FOG);
+		SetModelFogEnabled(true);
 }
 
 void EnableAlphaBlend2()
@@ -683,7 +727,7 @@ void EnableAlphaBlend2()
 	{
 		FlushSpriteArrayBatch();
 		AlphaBlendType = 5;
-		glEnable(GL_BLEND);
+		SetModelBlendEnabled(true);
 		glBlendFunc(GL_ONE_MINUS_SRC_COLOR, GL_ONE);
 	}
 	DisableCullFace();
@@ -701,7 +745,7 @@ void EnableAlphaBlend2()
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glEnable(GL_FOG);
+		SetModelFogEnabled(true);
 }
 
 void EnableAlphaBlend3()
@@ -710,7 +754,7 @@ void EnableAlphaBlend3()
 	{
 		FlushSpriteArrayBatch();
 		AlphaBlendType = 6;
-		glEnable(GL_BLEND);
+		SetModelBlendEnabled(true);
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	}
 	DisableCullFace();
@@ -728,7 +772,7 @@ void EnableAlphaBlend3()
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glEnable(GL_FOG);
+		SetModelFogEnabled(true);
 }
 
 void EnableAlphaBlend4()
@@ -737,7 +781,7 @@ void EnableAlphaBlend4()
 	{
 		FlushSpriteArrayBatch();
 		AlphaBlendType = 7;
-		glEnable(GL_BLEND);
+		SetModelBlendEnabled(true);
 		glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
 	}
 	DisableCullFace();
@@ -755,7 +799,7 @@ void EnableAlphaBlend4()
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glEnable(GL_FOG);
+		SetModelFogEnabled(true);
 }
 
 void EnableLightMap()
@@ -763,7 +807,7 @@ void EnableLightMap()
 	if (AlphaBlendType != 1)
 	{
 		AlphaBlendType = 1;
-		glEnable(GL_BLEND);
+		SetModelBlendEnabled(true);
 		glBlendFunc(GL_ZERO, GL_SRC_COLOR);
 		//glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	}
@@ -780,7 +824,7 @@ void EnableLightMap()
 		glEnable(GL_TEXTURE_2D);
 	}
 	if (FogEnable)
-		glEnable(GL_FOG);
+		SetModelFogEnabled(true);
 }
 
 void glViewport2(int x, int y, int Width, int Height)
@@ -825,6 +869,7 @@ void BeginOpengl(int x, int y, int Width, int Height, bool Screen, bool BindDefa
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, 0);
+	CachTexture = -1;
 	if (Screen)
 	{
 		x = ConvertX(x);
@@ -849,12 +894,19 @@ void BeginOpengl(int x, int y, int Width, int Height, bool Screen, bool BindDefa
 
 	glMatrixMode(GL_MODELVIEW);
 	glPushMatrix();
-	glLoadIdentity();
-	glRotatef(CameraAngle[1], 0.f, 1.f, 0.f);
-	if (CameraTopViewEnable == false)
-		glRotatef(CameraAngle[0], 1.f, 0.f, 0.f);
-	glRotatef(CameraAngle[2], 0.f, 0.f, 1.f);
-	glTranslatef(-CameraPosition[0], -CameraPosition[1], -CameraPosition[2]);
+
+	// Compose the same Y/X/Z view on the CPU. Legacy billboards and GL
+	// consume that same matrix without reading driver state back each pass.
+	glm::mat4 view(1.f);
+	view = glm::rotate(view, glm::radians(CameraAngle[1]), glm::vec3(0.f, 1.f, 0.f));
+	if (!CameraTopViewEnable)
+		view = glm::rotate(view, glm::radians(CameraAngle[0]), glm::vec3(1.f, 0.f, 0.f));
+	view = glm::rotate(view, glm::radians(CameraAngle[2]), glm::vec3(0.f, 0.f, 1.f));
+	view = glm::translate(view, glm::vec3(-CameraPosition[0], -CameraPosition[1], -CameraPosition[2]));
+	glLoadMatrixf(glm::value_ptr(view));
+	for (int row = 0; row < 3; ++row)
+		for (int column = 0; column < 4; ++column)
+			CameraMatrix[row][column] = view[column][row];
 
 	glDisable(GL_ALPHA_TEST);
 	glEnable(GL_TEXTURE_2D);
@@ -886,7 +938,6 @@ void BeginOpengl(int x, int y, int Width, int Height, bool Screen, bool BindDefa
 		glDisable(GL_FOG);
 	}
 
-	GetOpenGLMatrix(CameraMatrix);
 }
 
 void EndOpengl()
@@ -992,8 +1043,8 @@ BOOL InitGLMultisample(HINSTANCE hInstance, HWND hWnd, PIXELFORMATDESCRIPTOR pfd
 			WGL_ACCELERATION_ARB,WGL_FULL_ACCELERATION_ARB,
 			WGL_COLOR_BITS_ARB,24,
 			WGL_ALPHA_BITS_ARB,8,
-			WGL_DEPTH_BITS_ARB,16,
-			WGL_STENCIL_BITS_ARB,0,
+			WGL_DEPTH_BITS_ARB,24,
+			WGL_STENCIL_BITS_ARB,8,
 			WGL_DOUBLE_BUFFER_ARB,GL_TRUE,
 			WGL_SAMPLE_BUFFERS_ARB,GL_TRUE,
 			WGL_SAMPLES_ARB, iRequestMSAAValue,					// xN MultiSampling (N=4,2,1)
@@ -1471,12 +1522,7 @@ void BeginBitmap()
 	glPushMatrix();
 	glLoadIdentity();
 
-	float aspectRatio = static_cast<float>(WindowWidth) / WindowHeight;
-
 	glViewport(0, 0, WindowWidth, WindowHeight);
-	gluPerspective(CameraFOV, aspectRatio, CameraViewNear, CameraViewFar);
-
-	glLoadIdentity();
 	gluOrtho2D(0, WindowWidth, 0, WindowHeight);
 
 	glMatrixMode(GL_MODELVIEW);
@@ -1642,28 +1688,68 @@ void RenderColorBitmap(int Texture, float x, float y, float Width, float Height,
 	RestoreLegacyMeshArrayBatchState();
 }
 
+void DrawHudStroke(int texture, float x, float y, float width, float height,
+                   float u, float v, float du, float dv)
+{
+    // UIControls already clipped the label. Preserve draw order and editor hooks.
+    static const int offsets[4][2] = { {-1,0}, {1,0}, {0,-1}, {0,1} };
+    if (!g_NeonEditorChecked) PrepareBitmapEditor();
+    if (g_NeonProcessBitmap)
+    {
+        for (const auto& shift : offsets)
+            RenderBitmap(texture, x + shift[0], y + shift[1], width, height, u, v, du, dv, false, false);
+        return;
+    }
+
+    BindTexture(texture);
+    struct Vertex { float x, y, s, t; };
+    Vertex batch[24];
+    const float top = WindowHeight - y;
+    int index = 0;
+    for (const auto& shift : offsets)
+    {
+        const float left = x + shift[0], right = left + width;
+        const float upper = top - shift[1], lower = upper - height;
+        const Vertex a = {left,upper,u,v}, b = {left,lower,u,v+dv};
+        const Vertex c = {right,lower,u+du,v+dv}, d = {right,upper,u+du,v};
+        batch[index++] = a; batch[index++] = b; batch[index++] = c;
+        batch[index++] = a; batch[index++] = c; batch[index++] = d;
+    }
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glVertexPointer(2, GL_FLOAT, sizeof(Vertex), &batch[0].x);
+    glTexCoordPointer(2, GL_FLOAT, sizeof(Vertex), &batch[0].s);
+    glDrawArrays(GL_TRIANGLES, 0, index);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+}
+
 void RenderBitmap(int Texture, float x, float y, float Width, float Height, float u, float v, float uWidth, float vHeight, bool Scale, bool StartScale, float Alpha)
 {
-    // External editor sees the logical UI values before MU resolution conversion.
-    NEON_UI_BITMAP_INFO neonInfo = {};
-    neonInfo.version = 3; neonInfo.texture = Texture;
-    neonInfo.x=x; neonInfo.y=y; neonInfo.width=Width; neonInfo.height=Height;
-    neonInfo.u=u; neonInfo.v=v; neonInfo.uWidth=uWidth; neonInfo.vHeight=vHeight;
-    neonInfo.scale=Scale?1:0; neonInfo.startScale=StartScale?1:0; neonInfo.alpha=Alpha;
-    neonInfo.callerAddress = (unsigned int)(uintptr_t)_ReturnAddress();
-    BITMAP_t* neonBitmap = Bitmaps.FindTexture(Texture);
-    if (neonBitmap && neonBitmap->FileName[0]) strncpy_s(neonInfo.texturePath, neonBitmap->FileName, _TRUNCATE);
-    NeonEditor_ProcessBitmap(&neonInfo);
-    if (neonInfo.command == 1 && neonInfo.replacementPath[0])
+    if (!g_NeonEditorChecked) PrepareBitmapEditor();
+    if (g_NeonProcessBitmap)
     {
-        // Reload the same Texture ID from a new image selected in the editor.
-        // Full path is accepted so the editor can browse any test image.
-        LoadBitmap(neonInfo.replacementPath, Texture, GL_LINEAR, GL_CLAMP_TO_EDGE, false, true);
+        // External editor sees the logical UI values before MU resolution conversion.
+        NEON_UI_BITMAP_INFO neonInfo = {};
+        neonInfo.version = 3; neonInfo.texture = Texture;
+        neonInfo.x=x; neonInfo.y=y; neonInfo.width=Width; neonInfo.height=Height;
+        neonInfo.u=u; neonInfo.v=v; neonInfo.uWidth=uWidth; neonInfo.vHeight=vHeight;
+        neonInfo.scale=Scale?1:0; neonInfo.startScale=StartScale?1:0; neonInfo.alpha=Alpha;
+        neonInfo.callerAddress = (unsigned int)(uintptr_t)_ReturnAddress();
+        BITMAP_t* neonBitmap = Bitmaps.FindTexture(Texture);
+        if (neonBitmap && neonBitmap->FileName[0]) strncpy_s(neonInfo.texturePath, neonBitmap->FileName, _TRUNCATE);
+        g_NeonProcessBitmap(&neonInfo);
+        if (neonInfo.command == 1 && neonInfo.replacementPath[0])
+        {
+            // Reload the same Texture ID from a new image selected in the editor.
+            // Full path is accepted so the editor can browse any test image.
+            LoadBitmap(neonInfo.replacementPath, Texture, GL_LINEAR, GL_CLAMP_TO_EDGE, false, true);
+        }
+        Texture = neonInfo.texture;
+        x = neonInfo.x; y = neonInfo.y; Width = neonInfo.width; Height = neonInfo.height;
+        u = neonInfo.u; v = neonInfo.v; uWidth = neonInfo.uWidth; vHeight = neonInfo.vHeight;
+        Scale = (neonInfo.scale != 0); StartScale = (neonInfo.startScale != 0); Alpha = neonInfo.alpha;
     }
-    Texture = neonInfo.texture;
-    x = neonInfo.x; y = neonInfo.y; Width = neonInfo.width; Height = neonInfo.height;
-    u = neonInfo.u; v = neonInfo.v; uWidth = neonInfo.uWidth; vHeight = neonInfo.vHeight;
-    Scale = (neonInfo.scale != 0); StartScale = (neonInfo.startScale != 0); Alpha = neonInfo.alpha;
 	if (StartScale)
 	{
 		x = ConvertX(x);

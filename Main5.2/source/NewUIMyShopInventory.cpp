@@ -109,8 +109,7 @@ bool SEASON3B::CNewUIMyShopInventory::Create(CNewUIManager* pNewUIMng, int x, in
 		m_Button[MYSHOPINVENTORY_OPEN].ChangeButtonInfo(m_Pos.x + 48.0, m_Pos.y + 395.0, 56.0, 24.0);
 		m_Button[MYSHOPINVENTORY_CLOSE].ChangeButtonInfo(m_Pos.x + 114.0, m_Pos.y + 395.0, 56.0, 24.0);
 
-		m_Button[MYSHOPINVENTORY_OPEN].ChangeText(GlobalText[1107]);
-		m_Button[MYSHOPINVENTORY_CLOSE].ChangeText(GlobalText[1108]);
+		m_Button[MYSHOPINVENTORY_CLOSE].ChangeText(gTextClien.Select("Fechar", "Close", "Cerrar"));
 
 		if (m_EditBox)
 		{
@@ -149,8 +148,7 @@ bool SEASON3B::CNewUIMyShopInventory::Create(CNewUIManager* pNewUIMng, int x, in
 	m_Button[MYSHOPINVENTORY_OPEN].ChangeButtonInfo(m_Pos.x + 48.0, m_Pos.y + 395.0, 56.0, 24.0);
 	m_Button[MYSHOPINVENTORY_CLOSE].ChangeButtonInfo(m_Pos.x + 114.0, m_Pos.y + 395.0, 56.0, 24.0);
 
-	m_Button[MYSHOPINVENTORY_OPEN].ChangeText(GlobalText[1107]);
-	m_Button[MYSHOPINVENTORY_CLOSE].ChangeText(GlobalText[1108]);
+	m_Button[MYSHOPINVENTORY_CLOSE].ChangeText(gTextClien.Select("Fechar", "Close", "Cerrar"));
 
 	m_EditBox->Init(gwinhandle->GethWnd(), 130, 14, iMAX_SHOPTITLE_MULTI - 1);
 	m_EditBox->SetPosition(m_Pos.x + 30, m_Pos.y + 70);
@@ -227,7 +225,7 @@ void SEASON3B::CNewUIMyShopInventory::SetPos(int x, int y)
 {
 	m_Pos.x = x; m_Pos.y = y;
 
-#if MAIN_UPDATE > 303
+#if MAIN_UPDATE > 603
 	if (m_Button != NULL)
 	{
 		m_Button[MYSHOPINVENTORY_EXIT].SetPos(m_Pos.x + 22.0, m_Pos.y + 384.0);
@@ -322,6 +320,16 @@ ITEM* SEASON3B::CNewUIMyShopInventory::FindItem(int iLinealPos)
 void SEASON3B::CNewUIMyShopInventory::ChangePersonal(bool state)
 {
 	m_EnablePersonalShop = state;
+#if MAIN_UPDATE <= 603
+#if MAIN_UPDATE > 303
+	if (gmProtect->checkold_school())
+#endif
+	{
+		m_Button[MYSHOPINVENTORY_OPEN].ChangeText(state
+			? gTextClien.Select("Renomear", "Rename", "Renombrar")
+			: gTextClien.Select("Abrir", "Open", "Abrir"));
+	}
+#endif
 
 	if (m_EnablePersonalShop)
 	{

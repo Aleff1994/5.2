@@ -3,9 +3,11 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "FrameLoad.h"
 #include <gl\gl.h>
 #include <gl\glu.h>
 #include <math.h>
+#include <array>
 #include <chrono>
 #include "ZzzOpenglUtil.h"
 #include "ZzzBMD.h"
@@ -28,6 +30,7 @@
 #include "NewUISystem.h"
 #include "GMKarutan1.h"
 #include "CameraManager.h"
+#include "../../Utilities/CameraHorizon.h"
 #include "ZzzScene.h"
 
 #ifdef PJH_NEW_SERVER_SELECT_MAP
@@ -35,7 +38,28 @@
 #endif //PJH_NEW_SERVER_SELECT_MAP
 #include "CGMProtect.h"
 #include "MuCrypto/MuCrypto.h"
+#include "WaterWorld.h"
+#include "WaterBridgeFaces.h"
 #include "LorenciaWaterMaterial.h"
+#include "TerrainShaderMaterial.h"
+
+bool IsDeviasWinterLookActive();
+#include "TarkanSand.h"
+#include "Renderer/Modern/TarkanGround.h"
+
+// Keep the original surface for disabled or unavailable material and non-ground tiles.
+namespace
+{
+    class TarkanTileScope
+    {
+        bool bound;
+        TarkanSand::Scope fallback;
+    public:
+        TarkanTileScope(bool tarkan, int tile)
+            : bound(tarkan && TarkanGround::Material().Bind(tile)), fallback(tarkan && !bound, tile) {}
+        ~TarkanTileScope() { if (bound) glUseProgram(0); }
+    };
+}
 #include "TarkanLavaMaterial.h"
 #include "LorenciaWaterSSR.h"
 #include "LorenciaRainPuddles.h"
@@ -57,6 +81,7 @@ vec3_t          TerrainLight[TERRAIN_SIZE * TERRAIN_SIZE];
 float           PrimaryTerrainHeight[TERRAIN_SIZE * TERRAIN_SIZE];
 float           BackTerrainHeight[TERRAIN_SIZE * TERRAIN_SIZE];
 unsigned char   TerrainMappingLayer1[TERRAIN_SIZE * TERRAIN_SIZE];
+static unsigned g_TerrainMappingGeneration = 0;
 unsigned char   TerrainMappingLayer2[TERRAIN_SIZE * TERRAIN_SIZE];
 float           TerrainMappingAlpha[TERRAIN_SIZE * TERRAIN_SIZE];
 float           TerrainGrassTexture[TERRAIN_SIZE * TERRAIN_SIZE];
@@ -289,6 +314,8 @@ int OpenTerrainAttribute(char* FileName)
 		SAFE_DELETE_ARRAY(TWall);
 	}
 
+    // Restore only water cells listed in the checked depth grid.
+    if (iMap == 1 || iMap == 4) WaterWorld::Unblock(iMap-1, TerrainWall);
 	switch (gMapManager->currentMap)
 	{
 	case WD_0LORENCIA:
@@ -541,6 +568,7 @@ int OpenTerrainMapping(char* FileName)	//
 
 	DataPtr = 2;
 
+	++g_TerrainMappingGeneration;
 	memcpy(TerrainMappingLayer1, &FileBuffer[DataPtr], 256 * 256);
 	DataPtr += (TERRAIN_SIZE * TERRAIN_SIZE);
 	memcpy(TerrainMappingLayer2, &FileBuffer[DataPtr], 256 * 256);
@@ -667,21 +695,44 @@ bool SaveTerrainMapping(char* FileName, int iMapNumber)	//
 	}
 #endif// BATTLE_CASTLE
 */
-void CreateTerrainNormal()
+namespace
 {
-	for (int y = 0; y < TERRAIN_SIZE; y++)
+	void CreateTerrainNormalRegion(int left, int top, int right, int bottom)
 	{
-		for (int x = 0; x < TERRAIN_SIZE; x++)
+		for (int y = top; y < bottom; ++y)
 		{
-			int Index = TERRAIN_INDEX(x, y);
-			vec3_t v1, v2, v3, v4;
-			Vector((x)*TERRAIN_SCALE, (y)*TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x, y)], v4);
-			Vector((x + 1) * TERRAIN_SCALE, (y)*TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x + 1, y)], v1);
-			Vector((x + 1) * TERRAIN_SCALE, (y + 1) * TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x + 1, y + 1)], v2);
-			Vector((x)*TERRAIN_SCALE, (y + 1) * TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x, y + 1)], v3);
-			FaceNormalize(v1, v2, v3, TerrainNormal[Index]);
+			const int row = TERRAIN_INDEX(0, y);
+			const int nextRow = TERRAIN_INDEX(0, (y + 1) & TERRAIN_SIZE_MASK);
+			for (int x = left; x < right; ++x)
+			{
+				const int nextX = (x + 1) & TERRAIN_SIZE_MASK;
+				const float h1 = BackTerrainHeight[row + nextX];
+				const float h2 = BackTerrainHeight[nextRow + nextX];
+				const float h3 = BackTerrainHeight[nextRow + x];
+				auto& normal = TerrainNormal[row + x];
+				if (h1 == h2 && h1 == h3)
+				{
+					Vector(0.f, 0.f, 1.f, normal);
+					continue;
+				}
+
+				// Same three corners and cross product as FaceNormalize. The
+				// horizontal differences on the fixed grid are known constants.
+				const float dz2 = h2 - h1;
+				const float dz3 = h3 - h1;
+				const float nx = TERRAIN_SCALE * dz3 - TERRAIN_SCALE * dz2;
+				const float ny = dz2 * -TERRAIN_SCALE;
+				const float nz = TERRAIN_SCALE * TERRAIN_SCALE;
+				const double length = sqrt(nx * nx + ny * ny + nz * nz);
+				Vector(nx / length, ny / length, nz / length, normal);
+			}
 		}
 	}
+}
+
+void CreateTerrainNormal()
+{
+	CreateTerrainNormalRegion(0, 0, TERRAIN_SIZE, TERRAIN_SIZE);
 }
 
 void CreateTerrainNormal_Part(int xi, int yi)
@@ -692,19 +743,7 @@ void CreateTerrainNormal_Part(int xi, int yi)
 	if (yi > TERRAIN_SIZE - 4) yi = TERRAIN_SIZE - 4;
 	else if (yi < 4)         yi = 4;
 
-	for (int y = yi - 4; y < yi + 4; y++)
-	{
-		for (int x = xi - 4; x < xi + 4; x++)
-		{
-			int Index = TERRAIN_INDEX(x, y);
-			vec3_t v1, v2, v3, v4;
-			Vector((x)*TERRAIN_SCALE, (y)*TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x, y)], v4);
-			Vector((x + 1) * TERRAIN_SCALE, (y)*TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x + 1, y)], v1);
-			Vector((x + 1) * TERRAIN_SCALE, (y + 1) * TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x + 1, y + 1)], v2);
-			Vector((x)*TERRAIN_SCALE, (y + 1) * TERRAIN_SCALE, BackTerrainHeight[TERRAIN_INDEX_REPEAT(x, y + 1)], v3);
-			FaceNormalize(v1, v2, v3, TerrainNormal[Index]);
-		}
-	}
+	CreateTerrainNormalRegion(xi - 4, yi - 4, xi + 4, yi + 4);
 }
 
 void CreateTerrainLight()
@@ -974,6 +1013,7 @@ bool OpenTerrainHeight(char* filename)
 			dst++;
 		}
 	}
+    WaterWorld::ShoreRamp(BackTerrainHeight);
 	SAFE_DELETE_ARRAY(Buffer);
 	return true;
 }
@@ -1480,9 +1520,39 @@ namespace
 	bool g_TerrainWaterDetail = true;
 	bool g_LorenciaWaterTrial = false;
 	bool g_LorenciaWaterActive = false;
+	bool g_WorldWaterMaterial = false;
+	bool g_SurfaceWaterActive = false;
+	bool g_SmoothShoreGeometry = false;
+	unsigned char g_ShoreCoverage[TERRAIN_SIZE * TERRAIN_SIZE] = {};
+	struct ShoreOffset { float x, y; };
+	ShoreOffset g_ShoreOffsets[TERRAIN_SIZE * TERRAIN_SIZE] = {};
+
+	bool IsSurfaceWaterMap(int world)
+	{
+		// Texture 5 represents lava or underwater terrain in these maps.
+		return world != WD_7ATLANSE && world != WD_8TARKAN && world != WD_4LOSTTOWER &&
+			world != WD_57ICECITY && world != WD_58ICECITY_BOSS &&
+			!gMapManager->InHellas() && !IsDoppelGanger3();
+	}
+
+	void ApplyShoreOffsets()
+	{
+		if (!g_SmoothShoreGeometry)
+			return;
+		const int indices[4] = { TerrainIndex1, TerrainIndex2, TerrainIndex3, TerrainIndex4 };
+		for (int corner = 0; corner < 4; ++corner)
+		{
+			const ShoreOffset& offset = g_ShoreOffsets[indices[corner]];
+			TerrainVertex[corner][0] += offset.x;
+			TerrainVertex[corner][1] += offset.y;
+		}
+	}
 	bool g_LorenciaWaterMaterial = false;
+	bool g_LorenciaProceduralWater = true;
 	bool g_LorenciaWaterReflections = false;
 	bool g_LorenciaRainPuddles = false;
+	bool g_LorenciaWetFloor = false;
+	float g_LorenciaWetFloorShade = 1.0f;
 	bool g_TerrainWaterAtmosphere = true;
 	float g_TerrainWaterStrength = 0.35f;
 	float g_TerrainWaterHour = 12.0f;
@@ -1491,17 +1561,41 @@ namespace
 	unsigned short g_TerrainWorldColorStamp[TERRAIN_SIZE * TERRAIN_SIZE] = {};
 	unsigned short g_TerrainWorldColorGeneration = 1;
 
+	bool g_DeviasWinterTerrain = false;
 	float g_TerrainWetAmount = 0.f;
 	float g_TerrainWaterSky[3] = {};
 	float g_TerrainWaterMix = 0.f;
 	float g_TerrainWaterRainDark = 1.f;
 	float g_TerrainNightScale[3] = {1.f, 1.f, 1.f};
 
-	void UpdateTerrainWorldVisual()
+	bool TerrainVisualConfigChanged()
 	{
-		static DWORD lastRead = 0;
+		static DWORD lastCheck = 0;
+		static bool initialized = false;
+		static bool existed = false;
+		static WIN32_FILE_ATTRIBUTE_DATA previous{};
 		const DWORD now = GetTickCount();
-		if (lastRead == 0 || now - lastRead >= 1000)
+		if (initialized && now - lastCheck < 1000)
+			return false;
+
+		lastCheck = now;
+		WIN32_FILE_ATTRIBUTE_DATA current{};
+		const bool exists = GetFileAttributesExA(".\\config.ini", GetFileExInfoStandard, &current) != FALSE;
+		if (!exists && initialized && GetLastError() != ERROR_FILE_NOT_FOUND)
+			return false;
+
+		const bool changed = !initialized || exists != existed ||
+			(exists && (CompareFileTime(&previous.ftLastWriteTime, &current.ftLastWriteTime) != 0 ||
+				previous.nFileSizeHigh != current.nFileSizeHigh || previous.nFileSizeLow != current.nFileSizeLow));
+		initialized = true;
+		existed = exists;
+		previous = current;
+		return changed;
+	}
+
+	void UpdateTerrainWorldVisual(bool reloadSettings)
+	{
+		if (reloadSettings)
 		{
 			g_LorenciaLookEnabled = GetPrivateProfileIntA("VisualTrial", "LorenciaLook", 0, ".\\config.ini") != 0;
 			g_TerrainWorldLighting = GetPrivateProfileIntA("WorldLighting", "TerrainGeometry", 1, ".\\config.ini") != 0;
@@ -1513,9 +1607,12 @@ namespace
 			g_TerrainNightBrightness = nightBrightness * 0.01f;
 			g_TerrainWaterDetail = GetPrivateProfileIntA("WaterVisual", "WaveDetail", 1, ".\\config.ini") != 0;
 			g_LorenciaWaterTrial = GetPrivateProfileIntA("WaterVisual", "LorenciaTrial", 0, ".\\config.ini") != 0;
+			g_WorldWaterMaterial = GetPrivateProfileIntA("WaterVisual", "WorldMaterial", 0, ".\\config.ini") != 0;
 			g_LorenciaWaterMaterial = GetPrivateProfileIntA("WaterVisual", "LorenciaMaterial", 0, ".\\config.ini") != 0;
+			g_LorenciaProceduralWater = GetPrivateProfileIntA("WaterVisual", "LorenciaProceduralWater", 1, ".\\config.ini") != 0;
 			g_LorenciaWaterReflections = GetPrivateProfileIntA("WaterVisual", "LorenciaReflections", 0, ".\\config.ini") != 0;
 			g_LorenciaRainPuddles = GetPrivateProfileIntA("WaterVisual", "LorenciaRainPuddlesV2", 0, ".\\config.ini") != 0;
+			g_LorenciaWetFloor = GetPrivateProfileIntA("WaterVisual", "LorenciaWetFloor", 0, ".\\config.ini") != 0;
 			g_TerrainWaterAtmosphere = GetPrivateProfileIntA("WaterVisual", "Atmosphere", 1, ".\\config.ini") != 0;
 			int waterStrength = GetPrivateProfileIntA("WaterVisual", "WaveStrength", 35, ".\\config.ini");
 			if (waterStrength < 0) waterStrength = 0;
@@ -1525,13 +1622,15 @@ namespace
 			if (strength < 0) strength = 0;
 			if (strength > 100) strength = 100;
 			g_TerrainWorldStrength = strength * 0.01f;
-			lastRead = now;
 		}
 		float dust, snow, fog;
 		GetServerAtmosphereVisual(g_TerrainWaterHour, g_TerrainWorldRain, g_TerrainWorldStorm, dust, snow, fog);
 		const float daylight = (cosf((g_TerrainWaterHour - 12.0f) * 3.14159265f / 12.0f) + 1.0f) * 0.5f;
 		g_LorenciaWaterActive = g_LorenciaWaterTrial && SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_0LORENCIA;
 		const int world = gMapManager->currentMap;
+		// Surface water only: underwater terrain and molten tiles are separate materials.
+		g_SurfaceWaterActive = g_LorenciaWaterActive || (g_WorldWaterMaterial && SceneFlag == MAIN_SCENE && IsSurfaceWaterMap(world));
+		g_DeviasWinterTerrain = IsDeviasWinterLookActive();
 		const bool outdoor = world == WD_0LORENCIA || world == WD_2DEVIAS ||
 			world == WD_3NORIA || world == WD_8TARKAN || world == WD_33AIDA ||
 			world == WD_34CRYWOLF_1ST || world == WD_35CRYWOLF_2ND;
@@ -1544,6 +1643,8 @@ namespace
 		g_TerrainWorldSun[2] = -g_TerrainWorldSun[2];
 		// These values are identical for every terrain vertex in this pass.
 		g_TerrainWetAmount = fminf(1.0f, g_TerrainWorldRain * 0.65f + g_TerrainWorldStorm * 0.35f);
+		g_LorenciaWetFloorShade = g_LorenciaWetFloor && g_LorenciaWaterActive
+			? 1.0f - 0.34f * g_TerrainWetAmount : 1.0f;
 		const float waterDaylight = fmaxf(0.0f, 1.0f - fabsf(g_TerrainWaterHour - 12.0f) / 12.0f);
 		g_TerrainWaterSky[0] = 0.08f + 0.42f * waterDaylight;
 		g_TerrainWaterSky[1] = 0.14f + 0.52f * waterDaylight;
@@ -1617,9 +1718,10 @@ namespace
 			const float multiplier = 1.0f + (directional - 1.0f) * g_TerrainWorldStrength;
 			for (int c = 0; c < 3; ++c) color[c] *= multiplier;
 		}
-		if (g_TerrainWorldWetness && TerrainMappingLayer1[index] != 5 && TerrainMappingLayer2[index] != 5)
+		if ((g_TerrainWorldWetness || g_LorenciaWetFloorShade < 1.0f) && TerrainMappingLayer1[index] != 5 && TerrainMappingLayer2[index] != 5)
 		{
-			const float wet = g_TerrainWetAmount;
+			const float wet = g_TerrainWorldWetness ? g_TerrainWetAmount : 0.0f;
+		for (int c = 0; c < 3; ++c) color[c] *= g_LorenciaWetFloorShade;
 			const float up = fmaxf(0.0f, TerrainNormal[index][2]);
 			const float sheen = wet * up * up * 0.035f;
 			color[0] = color[0] * (1.0f - wet * 0.08f) + sheen * 0.72f;
@@ -1631,6 +1733,16 @@ namespace
 		{
 			for (int c = 0; c < 3; ++c)
 				color[c] = (color[c] * (1.0f - g_TerrainWaterMix) + g_TerrainWaterSky[c] * g_TerrainWaterMix) * g_TerrainWaterRainDark;
+		}
+		if (g_DeviasWinterTerrain && TerrainMappingLayer1[index] != 5 && TerrainMappingLayer2[index] != 5 &&
+			TerrainMappingLayer1[index] != 3 && TerrainMappingLayer1[index] < 10)
+		{
+			// Broad, upward-facing snow surfaces catch more of the cool ambient light.
+			const float facing = max(0.f, TerrainNormal[index][2]);
+			const float snowLight = 0.15f * facing * facing;
+			color[0] *= 1.02f + snowLight;
+			color[1] *= 1.00f + snowLight * 0.60f;
+			color[2] *= 0.98f + snowLight * 0.30f;
 		}
 		if (g_TerrainSceneNightOnly)
 		{
@@ -1658,20 +1770,12 @@ namespace
         float color[4];
         float uv[2];
     };
-    struct ArenaTerrainFace
-    {
-        int texture;
-        bool alpha;
-        ArenaTerrainVertex vertices[6];
-    };
-    const int ARENA_TERRAIN_BATCH_CAPACITY = 1536;
-    const int ARENA_TERRAIN_FACE_CAPACITY = 4096;
-    ArenaTerrainVertex g_ArenaTerrainVertices[ARENA_TERRAIN_BATCH_CAPACITY];
-    ArenaTerrainFace g_ArenaTerrainFaces[ARENA_TERRAIN_FACE_CAPACITY];
+    constexpr int ARENA_TERRAIN_FACE_CAPACITY = 4096;
+    constexpr int maxDrawFaces = 768;
+    static_assert(ARENA_TERRAIN_FACE_CAPACITY <= 16384, "Terrain vertex index must fit GLushort");
+    ArenaTerrainVertex g_ArenaTerrainVertices[4 * ARENA_TERRAIN_FACE_CAPACITY];
     int g_ArenaTerrainTextureFaces[2][256] = {};
-    // Stable per-texture chains: visit each queued face once, keeping draw order.
-    int g_ArenaTerrainFirstFace[2][256] = {};
-    int g_ArenaTerrainLastFace[2][256] = {};
+    int g_ArenaTerrainFirstFace[2][256], g_ArenaTerrainLastFace[2][256];
     int g_ArenaTerrainNextFace[ARENA_TERRAIN_FACE_CAPACITY];
     int g_ArenaTerrainFaceCount = 0;
     bool g_ArenaTerrainBatchActive = false;
@@ -1679,10 +1783,36 @@ namespace
     int g_ArenaTerrainAlphaTiles = 0;
     int g_ArenaTerrainDrawCalls = 0;
 
+    // Preserve quad and texture order while combining consecutive grass tiles.
+    ArenaTerrainVertex g_TerrainGrassVertices[1024];
+    int g_TerrainGrassVertexCount = 0;
+    int g_TerrainGrassTexture = -1;
+    int g_TerrainGrassDrawCalls = 0;
+    bool g_TerrainGrassBatch = false;
+
+    void FlushTerrainGrassBatch()
+    {
+        if (g_TerrainGrassVertexCount == 0)
+            return;
+
+        BindTexture(g_TerrainGrassTexture);
+        const auto& first = g_TerrainGrassVertices[0];
+        glVertexPointer(3, GL_FLOAT, sizeof(first), first.position);
+        glColorPointer(4, GL_FLOAT, sizeof(first), first.color);
+        glTexCoordPointer(2, GL_FLOAT, sizeof(first), first.uv);
+        glDrawArrays(GL_QUADS, 0, g_TerrainGrassVertexCount);
+        ++g_TerrainGrassDrawCalls;
+        g_TerrainGrassVertexCount = 0;
+    }
+
     void FlushArenaTerrainBatch()
     {
         if (g_ArenaTerrainFaceCount == 0) return;
+        // One packed vertex array. Group only the six small indices per face.
+        GLushort indices[6 * maxDrawFaces];
         glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
         glEnableClientState(GL_VERTEX_ARRAY);
         glEnableClientState(GL_COLOR_ARRAY);
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -1698,33 +1828,36 @@ namespace
             {
                 if (g_ArenaTerrainTextureFaces[pass][texture] == 0) continue;
                 BindTexture(BITMAP_MAPTILE + texture);
+                TarkanTileScope sandMaterial(SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_8TARKAN, texture);
                 TarkanLavaMaterial::Scope lavaMaterial(TarkanLavaMaterial::ForMap(gMapManager->currentMap) &&
                     texture == 5, WorldTime * .001f, RealRenderFPS);
-                LorenciaWaterMaterial::Scope waterMaterial(g_LorenciaWaterActive && g_LorenciaWaterMaterial && texture == 5,
+                WaterWorld::SurfaceDepthScope waterDepth(texture==5 && g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && WaterWorld::Supported(gMapManager->currentMap) && WaterWorld::Ready());
+                LorenciaWaterMaterial::Scope waterMaterial(g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && texture == 5,
                     WorldTime * 0.001f, CameraPosition, g_TerrainWorldSun, g_TerrainWaterSky, RealRenderFPS);
-                int vertexCount = 0;
-                for (int i = g_ArenaTerrainFirstFace[pass][texture]; i >= 0;
-                    i = g_ArenaTerrainNextFace[i])
+                TerrainShaderMaterial::Scope terrainMaterial(SceneFlag == MAIN_SCENE &&
+                    gMapManager->currentMap == WD_0LORENCIA, texture, CameraPosition,
+                    g_TerrainWorldSun, g_TerrainWorldRain);
+                int used = 0;
+                for (int face = g_ArenaTerrainFirstFace[pass][texture]; face >= 0; face = g_ArenaTerrainNextFace[face])
                 {
-                    const ArenaTerrainFace& face = g_ArenaTerrainFaces[i];
-                    if (vertexCount + 6 > ARENA_TERRAIN_BATCH_CAPACITY)
+                    const int start = face * 4;
+                    indices[used++] = GLushort(start);
+                    indices[used++] = GLushort(start + 1);
+                    indices[used++] = GLushort(start + 2);
+                    indices[used++] = GLushort(start);
+                    indices[used++] = GLushort(start + 2);
+                    indices[used++] = GLushort(start + 3);
+                    if (used == 6 * maxDrawFaces || g_ArenaTerrainNextFace[face] < 0)
                     {
-                        glDrawArrays(GL_TRIANGLES, 0, vertexCount);
+                        glDrawElements(GL_TRIANGLES, used, GL_UNSIGNED_SHORT, indices);
                         ++g_ArenaTerrainDrawCalls;
-                        vertexCount = 0;
+                        used = 0;
                     }
-                    memcpy(g_ArenaTerrainVertices + vertexCount, face.vertices, sizeof(face.vertices));
-                    vertexCount += 6;
-                }
-                if (vertexCount > 0)
-                {
-                    glDrawArrays(GL_TRIANGLES, 0, vertexCount);
-                    ++g_ArenaTerrainDrawCalls;
                 }
             }
         }
         glPopClientAttrib();
-        const ArenaTerrainVertex& last = g_ArenaTerrainFaces[g_ArenaTerrainFaceCount - 1].vertices[5];
+        const ArenaTerrainVertex& last = g_ArenaTerrainVertices[4 * g_ArenaTerrainFaceCount - 1];
         glColor4fv(last.color);
         glTexCoord2fv(last.uv);
         glAlphaFunc(GL_GREATER, 0.2500000);
@@ -1737,7 +1870,8 @@ namespace
         if (g_ArenaTerrainFaceCount == ARENA_TERRAIN_FACE_CAPACITY)
             FlushArenaTerrainBatch();
         const int terrainIndices[4] = { TerrainIndex1, TerrainIndex2, TerrainIndex3, TerrainIndex4 };
-        ArenaTerrainVertex corners[4];
+        const int faceIndex = g_ArenaTerrainFaceCount++;
+        auto* corners = g_ArenaTerrainVertices + 4 * faceIndex;
         for (int i = 0; i < 4; ++i)
         {
             VectorCopy(TerrainVertex[i], corners[i].position);
@@ -1746,13 +1880,7 @@ namespace
             corners[i].uv[0] = TerrainTextureCoord[i][0];
             corners[i].uv[1] = TerrainTextureCoord[i][1];
         }
-        ArenaTerrainFace& face = g_ArenaTerrainFaces[g_ArenaTerrainFaceCount++];
-        face.texture = texture;
-        face.alpha = alpha;
-        const int order[6] = { 0, 1, 2, 0, 2, 3 };
-        for (int i = 0; i < 6; ++i) face.vertices[i] = corners[order[i]];
         const int pass = alpha ? 1 : 0;
-        const int faceIndex = g_ArenaTerrainFaceCount - 1;
         g_ArenaTerrainNextFace[faceIndex] = -1;
         if (g_ArenaTerrainTextureFaces[pass][texture] == 0)
             g_ArenaTerrainFirstFace[pass][texture] = faceIndex;
@@ -1763,9 +1891,17 @@ namespace
         if (alpha) ++g_ArenaTerrainAlphaTiles;
         else ++g_ArenaTerrainTiles;
     }
+    bool BatchLorenciaWaterEnabled(){
+        static DWORD last=0;static bool enabled=true;DWORD now=GetTickCount();
+        if(!last||now-last>=1000){bool next=GetPrivateProfileIntA("Renderer","BatchLorenciaWater",1,".\\config.ini")!=0;
+            if(!last||next!=enabled){FILE* f=fopen("WaterTerrainBatch.log","a");if(f){fprintf(f,"Time=%lu Enabled=%d\n",now,next?1:0);fclose(f);}}
+            enabled=next;last=now;
+        }return enabled;
+    }
     bool CanBatchTerrainBaseTexture(int texture)
     {
         if (texture < 0 || texture >= 256 || texture == 14) return false;
+        if (texture==5 && g_LorenciaWaterActive && WaterWorld::Ready() && !BatchLorenciaWaterEnabled()) return false;
         // Preserve every specialized blend, skipped tile and auxiliary layer.
         if (g_TerrainMapIndex == WD_39KANTURU_3RD && (texture == 3 || texture == 100)) return false;
         if (g_TerrainCursedTemple && texture == 4) return false;
@@ -1982,7 +2118,7 @@ namespace
 {
     void CaptureLorenciaWaterFace(int texture, bool alpha)
     {
-        if (!g_LorenciaWaterActive || !g_LorenciaWaterMaterial || !g_LorenciaWaterReflections ||
+        if (!g_SurfaceWaterActive || !g_LorenciaWaterMaterial || !g_LorenciaWaterReflections ||
             !g_TerrainRenderEnabledCached || texture != 5) return;
         const int indices[4] = {TerrainIndex1, TerrainIndex2, TerrainIndex3, TerrainIndex4};
         float coverage[4];
@@ -1998,6 +2134,100 @@ namespace
     }
 }
 
+namespace {
+struct BridgeWaterVertex {float position[3],uv[2],color[4];};
+std::vector<BridgeWaterVertex> g_BridgeWaterVertices;
+std::vector<BridgeWaterVertex> g_ShoreWaterVertices;
+std::map<unsigned,std::pair<float,int>> g_BridgeWaterLevels;
+int g_BridgeWaterWorld=-1;
+void BeginBridgeWater(){
+ g_ShoreWaterVertices.clear();
+ g_BridgeWaterVertices.clear();if(g_BridgeWaterVertices.capacity()<2048)g_BridgeWaterVertices.reserve(2048);
+ if(g_BridgeWaterWorld!=gMapManager->currentMap){g_BridgeWaterWorld=gMapManager->currentMap;g_BridgeWaterLevels.clear();}
+}
+bool IsShoreNeighbor(int x, int y)
+{
+	if (!g_SmoothShoreGeometry || x <= 0 || x >= 255 || y <= 0 || y >= 255)
+		return false;
+	const int tile = y * 256 + x;
+	if (g_ShoreCoverage[tile] >= 128)
+		return false;
+	constexpr int offsets[] = { -257, -256, -255, -1, 1, 255, 256, 257 };
+	for (int offset : offsets)
+	{
+		if (g_ShoreCoverage[tile + offset] >= 128)
+			return true;
+	}
+	return false;
+}
+
+void QueueBridgeWater(int x,int y,bool shoreSlope=false){
+ auto& vertices = shoreSlope ? g_ShoreWaterVertices : g_BridgeWaterVertices;
+ if(!g_TerrainRenderEnabledCached || !g_SurfaceWaterActive || (!shoreSlope && gMapManager->currentMap!=0) || vertices.size()+6>(shoreSlope ? 24576u : 6144u))return;
+ const unsigned key=(y&255)*256+(x&255);auto found=g_BridgeWaterLevels.find(key);
+ if(found==g_BridgeWaterLevels.end()){
+  float level=-10000.f;int reference=-1;int best=100000;
+  for(int dy=-8;dy<=8;++dy)for(int dx=-8;dx<=8;++dx){int xx=x+dx,yy=y+dy;if(xx<0||xx>254||yy<0||yy>254)continue;
+   int id=yy*256+xx;if(shoreSlope ? g_ShoreCoverage[id]<128 : (TerrainMappingLayer1[id]!=5 && TerrainMappingLayer2[id]!=5))continue;
+   const int ids[]={id,id+1,id+257,id+256};float lo=BackTerrainHeight[id],hi=lo;for(int n:ids){lo=fminf(lo,BackTerrainHeight[n]);hi=fmaxf(hi,BackTerrainHeight[n]);}
+   int distance=dx*dx+dy*dy;if(hi-lo<10.f&&distance<best){best=distance;level=lo;reference=id;}
+  }
+  found=g_BridgeWaterLevels.insert(std::make_pair(key,std::make_pair(level,reference))).first;
+ }
+ float level=found->second.first;int reference=found->second.second;if(reference<0)return;
+ bool flatBank = false;
+ if (shoreSlope)
+ {
+     float low = TerrainVertex[0][2], high = low;
+     for (const auto& vertex : TerrainVertex)
+     {
+         low = fminf(low, vertex[2]);
+         high = fmaxf(high, vertex[2]);
+     }
+     // Flat banks accept a thin fading surface; steep slopes are clipped by
+     // the real terrain at the lake's water level.
+     flatBank = high - low < 18.f && fabsf(low - level) < 18.f;
+     if (!flatBank && (low > level + 1.5f || high < level - 45.f))
+         return;
+ }
+ vec3_t color;GetTerrainWorldColor(reference,color);auto* texture=Bitmaps.GetTexture(BITMAP_MAPTILE+5);if(!texture||texture->Width<=0||texture->Height<=0)return;
+ const int indices[]={0,1,2,0,2,3};
+ for(int i:indices){BridgeWaterVertex vertex={};vertex.position[0]=TerrainVertex[i][0];vertex.position[1]=TerrainVertex[i][1];vertex.position[2]=flatBank ? TerrainVertex[i][2] + 1.5f : level + (shoreSlope ? 1.25f : 0.f);
+  vertex.uv[0]=vertex.position[0]*.64f/texture->Width+WaterMove;vertex.uv[1]=vertex.position[1]*.64f/texture->Height;
+  for(int c=0;c<3;++c)vertex.color[c]=color[c];vertex.color[3]=1.f;vertices.push_back(vertex);
+ }
+}
+void RenderBridgeWater(){
+ if(g_BridgeWaterVertices.empty() && g_ShoreWaterVertices.empty())return;
+ GLint buffer=0;glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);glPushAttrib(GL_ENABLE_BIT|GL_POLYGON_BIT|GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_CURRENT_BIT);glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);glBindBuffer(GL_ARRAY_BUFFER,0);
+ glDisable(GL_CULL_FACE);glEnable(GL_TEXTURE_2D);BindTexture(BITMAP_MAPTILE+5);
+ auto& shore = LorenciaWaterMaterial::Shore();
+ const bool savedShore = shore.enabled;
+ glEnableClientState(GL_VERTEX_ARRAY);
+ glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+ glEnableClientState(GL_COLOR_ARRAY);
+ const auto draw = [&](const std::vector<BridgeWaterVertex>& vertices, bool extension)
+ {
+     if (vertices.empty())
+         return;
+     shore.enabled = extension && savedShore;
+     shore.shoreExtension = extension;
+     if (extension) glDisable(GL_ALPHA_TEST);
+     LorenciaWaterMaterial::Scope material(g_LorenciaWaterMaterial && (gMapManager->currentMap != WD_0LORENCIA || g_LorenciaProceduralWater), WorldTime * .001f, CameraPosition, g_TerrainWorldSun, g_TerrainWaterSky, RealRenderFPS);
+     glVertexPointer(3, GL_FLOAT, sizeof(BridgeWaterVertex), vertices.front().position);
+     glTexCoordPointer(2, GL_FLOAT, sizeof(BridgeWaterVertex), vertices.front().uv);
+     glColorPointer(4, GL_FLOAT, sizeof(BridgeWaterVertex), vertices.front().color);
+     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
+ };
+ draw(g_BridgeWaterVertices, false);
+ if (savedShore && shore.mask && shore.bank)
+     draw(g_ShoreWaterVertices, true);
+ shore.shoreExtension = false;
+ shore.enabled = savedShore;
+ glPopClientAttrib();glBindBuffer(GL_ARRAY_BUFFER,buffer);glPopAttrib();
+}
+}
+
 bool IsLorenciaRainPuddle(float x, float y)
 {
     return SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_0LORENCIA && LorenciaRainPuddles::Contains(x, y);
@@ -2010,26 +2240,49 @@ void AddLorenciaRainRipple(float x, float y)
 
 void RenderLorenciaWaterReflections()
 {
-    if (SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_0LORENCIA &&
-        g_LorenciaWaterActive && g_LorenciaWaterMaterial && g_LorenciaWaterReflections)
+    if (SceneFlag == MAIN_SCENE &&
+        g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && g_LorenciaWaterReflections)
     {
+        float contactRipples[8][4];
+        int contactCount=WaterWorld::ShaderRipples(contactRipples);
+        if(contactCount){
+            LorenciaWaterSSR::Data().rippleCount=contactCount;
+            memcpy(LorenciaWaterSSR::Data().ripples,contactRipples,contactCount*sizeof(contactRipples[0]));
+        }
         LorenciaRainPuddles::Queue();
         LorenciaWaterSSR::Render(WorldTime * 0.001f, CameraPosition, RealRenderFPS, g_TerrainWaterSky);
     }
 }
 
-void RenderFace(int Texture, int mx, int my)
+bool RenderFace(int Texture, int mx, int my, bool deferAlphaReference)
 {
+    const bool bridgeDeck=Texture!=5 && Texture!=14 && gMapManager->currentMap==0 && WaterBridge::IsDeckFace(TerrainVertex);
+    const bool batch = g_ArenaTerrainBatchActive && !bridgeDeck && CanBatchTerrainBaseTexture(Texture);
+    if (deferAlphaReference && !batch)
+        glAlphaFunc(GL_GREATER, 0.0f);
+    if (bridgeDeck)
+    {
+        FlushArenaTerrainBatch();
+        QueueBridgeWater(mx, my);
+    }
+    else if (Texture != 5 && Texture != 14 && g_SurfaceWaterActive && g_LorenciaWaterMaterial &&
+        (gMapManager->currentMap != WD_0LORENCIA || g_LorenciaProceduralWater) && IsShoreNeighbor(mx, my))
+    {
+        QueueBridgeWater(mx, my, true);
+    }
+    WaterBridge::DeckCullScope deckCull(bridgeDeck);
+    WaterBridge::FaceScope bridgeWater(Texture==5 && gMapManager->currentMap==0 && WaterWorld::Ready(),TerrainVertex);
     CaptureLorenciaWaterFace(Texture, false);
-    if (g_ArenaTerrainBatchActive && CanBatchTerrainBaseTexture(Texture))
+    if (batch)
     {
         QueueArenaTerrainTile(Texture, false);
-        return;
+        return true;
     }
     FlushArenaTerrainBatch();
+    WaterWorld::SurfaceDepthScope waterDepth(Texture==5 && g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && WaterWorld::Supported(gMapManager->currentMap) && WaterWorld::Ready());
 	if (!g_TerrainRenderEnabledCached)
 	{
-		return;
+		return false;
 	}
 
 	int pMapIndex = g_TerrainMapIndex;
@@ -2039,7 +2292,7 @@ void RenderFace(int Texture, int mx, int my)
 		if (Texture == 3)
 			EnableAlphaTest(TRUE);
 		else if (Texture == 100)
-			return;
+			return false;
 		else
 			DisableAlphaBlend();
 	}
@@ -2103,7 +2356,7 @@ void RenderFace(int Texture, int mx, int my)
 			Vertex__alpha2((1.000000 - 0.4000000), false);
 			Vertex__alpha3((1.000000 - 0.4000000), false);
 			glEnd();
-			return;
+			return false;
 		}
 	}
 	else
@@ -2115,16 +2368,21 @@ void RenderFace(int Texture, int mx, int my)
 	}
 
 	BindTexture(BITMAP_MAPTILE + Texture);
+	TarkanTileScope sandMaterial(SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_8TARKAN, Texture);
 	TarkanLavaMaterial::Scope lavaMaterial(TarkanLavaMaterial::ForMap(gMapManager->currentMap) &&
             Texture == 5, WorldTime * .001f, RealRenderFPS);
-	LorenciaWaterMaterial::Scope waterMaterial(g_LorenciaWaterActive && g_LorenciaWaterMaterial && Texture == 5,
+	LorenciaWaterMaterial::Scope waterMaterial(g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && Texture == 5,
 		WorldTime * 0.001f, CameraPosition, g_TerrainWorldSun, g_TerrainWaterSky, RealRenderFPS);
+	TerrainShaderMaterial::Scope terrainMaterial(SceneFlag == MAIN_SCENE &&
+        gMapManager->currentMap == WD_0LORENCIA, Texture, CameraPosition,
+        g_TerrainWorldSun, g_TerrainWorldRain);
 	glBegin(GL_TRIANGLE_FAN);
 	Vertex0();
 	Vertex1();
 	Vertex2();
 	Vertex3();
 	glEnd();
+	return false;
 }
 
 void RenderFace_After(int Texture, int mx, int my)
@@ -2152,21 +2410,31 @@ void RenderFace_After(int Texture, int mx, int my)
 
 void RenderFaceAlpha(int Texture, int mx, int my)
 {
+    const bool bridgeDeck=Texture!=5 && Texture!=14 && gMapManager->currentMap==0 && WaterBridge::IsDeckFace(TerrainVertex);
+    if(bridgeDeck)FlushArenaTerrainBatch();
+    WaterBridge::DeckCullScope deckCull(bridgeDeck);
+    WaterBridge::FaceScope bridgeWater(Texture==5 && gMapManager->currentMap==0 && WaterWorld::Ready(),TerrainVertex);
     CaptureLorenciaWaterFace(Texture, true);
-    if (g_ArenaTerrainBatchActive && Texture >= 0 && Texture < 256 && Texture != 14)
+    if (g_ArenaTerrainBatchActive && !bridgeDeck && Texture >= 0 && Texture < 256 && Texture != 14 &&
+        !(Texture==5 && g_LorenciaWaterActive && WaterWorld::Ready() && !BatchLorenciaWaterEnabled()))
     {
         QueueArenaTerrainTile(Texture, true);
         return;
     }
     FlushArenaTerrainBatch();
+    WaterWorld::SurfaceDepthScope waterDepth(Texture==5 && g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && WaterWorld::Supported(gMapManager->currentMap) && WaterWorld::Ready());
 	if (g_TerrainRenderEnabledCached)
 	{
 		EnableAlphaTest();
 		BindTexture(BITMAP_MAPTILE + Texture);
+		TarkanTileScope sandMaterial(SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_8TARKAN, Texture);
 		TarkanLavaMaterial::Scope lavaMaterial(TarkanLavaMaterial::ForMap(gMapManager->currentMap) &&
             Texture == 5, WorldTime * .001f, RealRenderFPS);
-	LorenciaWaterMaterial::Scope waterMaterial(g_LorenciaWaterActive && g_LorenciaWaterMaterial && Texture == 5,
+	LorenciaWaterMaterial::Scope waterMaterial(g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && Texture == 5,
 			WorldTime * 0.001f, CameraPosition, g_TerrainWorldSun, g_TerrainWaterSky, RealRenderFPS);
+		TerrainShaderMaterial::Scope terrainMaterial(SceneFlag == MAIN_SCENE &&
+            gMapManager->currentMap == WD_0LORENCIA, Texture, CameraPosition,
+            g_TerrainWorldSun, g_TerrainWorldRain);
 
 		glBegin(GL_TRIANGLE_FAN);
 		VertexAlpha0();
@@ -2267,7 +2535,7 @@ void FaceTexture(int Texture, float xf, float yf, bool Water, bool Scale)
 			Water3 = TerrainGrassWind[TerrainIndex1] * 0.002f;
 			Water4 = TerrainGrassWind[TerrainIndex2] * 0.002f;
 		}
-		if (g_TerrainWaterDetail && !g_LorenciaWaterActive)
+		if (g_TerrainWaterDetail && !g_SurfaceWaterActive)
 		{
 			// Two low-amplitude wave trains break up straight scrolling tiles.
 			// Keep the same geometry and texture; no extra draw call per tile.
@@ -2284,7 +2552,7 @@ void FaceTexture(int Texture, float xf, float yf, bool Water, bool Scale)
 
 		// Pilot: world-space UV displacement, identical on shared tile edges.
 		// Reuses the terrain draw and texture; no additional render pass.
-		if (g_LorenciaWaterActive)
+		if (g_SurfaceWaterActive)
 		{
 			const float time = WorldTime * 0.001f;
 			const float strength = g_TerrainWaterStrength * 0.018f;
@@ -2315,10 +2583,10 @@ void RenderTerrainFace(float xf, float yf, int xi, int yi, float lodf)
 	// invisible and avoids bright/colored rectangles over the terrain.
 	if (TerrainFlag == TERRAIN_MAP_GRASS)
 	{
-		static const bool grassAlphaFix = GetPrivateProfileIntA("Renderer", "GrassAlphaFix", 1, ".\config.ini") != 0;
+		static const bool grassAlphaFix = GetPrivateProfileIntA("Renderer", "GrassAlphaFix", 1, ".\\config.ini") != 0;
 		static const float grassAlphaRef = []()
 		{
-			int value = GetPrivateProfileIntA("Renderer", "GrassAlphaRef", 38, ".\config.ini");
+			int value = GetPrivateProfileIntA("Renderer", "GrassAlphaRef", 38, ".\\config.ini");
 			if (value < 10) value = 10;
 			if (value > 75) value = 75;
 			return value * 0.01f;
@@ -2327,13 +2595,12 @@ void RenderTerrainFace(float xf, float yf, int xi, int yi, float lodf)
 		if (!g_TerrainGrassClientArraysActive)
 			glAlphaFunc(GL_GREATER, grassAlphaFix ? grassAlphaRef : 0.0f);
 	}
-	else
-	{
-		glAlphaFunc(GL_GREATER, 0.0000000);
-	}
-
 	if (g_TerrainChaosCastle)
+	{
+		if (TerrainFlag != TERRAIN_MAP_GRASS)
+			glAlphaFunc(GL_GREATER, 0.0f);
 		RenderTerrainVisual(xi, yi);
+	}
 
 	if (TerrainFlag != TERRAIN_MAP_GRASS)
 	{
@@ -2356,14 +2623,35 @@ void RenderTerrainFace(float xf, float yf, int xi, int yi, float lodf)
 			if (Texture == 11 && (g_TerrainPKField || g_TerrainDoppel2))
 				Water = true;
 		}
-        if (g_LorenciaWaterActive && Texture == 5) Water = true;
+        if (g_SurfaceWaterActive && Texture == 5) Water = true;
+        const bool hasOverlay = TerrainMappingAlpha[TerrainIndex1] > 0.f
+            || TerrainMappingAlpha[TerrainIndex2] > 0.f
+            || TerrainMappingAlpha[TerrainIndex3] > 0.f
+            || TerrainMappingAlpha[TerrainIndex4] > 0.f;
+        // Submit visual detail only once per visible base tile. Water, lava, paths
+        // that use wood and the subsequent alpha/grass passes stay untouched.
+        if (TarkanGround::Material().Collecting() && !Water && Texture >= 0 &&
+            (Texture <= 4 || (Texture >= 7 && Texture <= 10)) &&
+            (!hasOverlay || (TerrainMappingLayer2[TerrainIndex1] != 5 &&
+                             TerrainMappingLayer2[TerrainIndex1] != 6)))
+        {
+            vec3_t lighting[4];
+            GetTerrainWorldColor(TerrainIndex1, lighting[0]);
+            GetTerrainWorldColor(TerrainIndex2, lighting[1]);
+            GetTerrainWorldColor(TerrainIndex3, lighting[2]);
+            GetTerrainWorldColor(TerrainIndex4, lighting[3]);
+            TarkanGround::Material().AddTile(xi, yi, TerrainVertex, lighting);
+        }
+        // Queued opaque faces already get the alpha reference in FlushArenaTerrainBatch.
+        const bool deferAlphaReference = g_ArenaTerrainBatchActive && !hasOverlay && !Water && Texture != 5;
+        if (!deferAlphaReference && !g_TerrainChaosCastle)
+            glAlphaFunc(GL_GREATER, 0.0f);
         FaceTexture(Texture, xf, yf, Water, false);
-		RenderFace(Texture, xi, yi);
+        const bool queued = RenderFace(Texture, xi, yi, deferAlphaReference);
+        if (deferAlphaReference && queued)
+            return;
 
-		if (TerrainMappingAlpha[TerrainIndex1] > 0.f
-			|| TerrainMappingAlpha[TerrainIndex2] > 0.f
-			|| TerrainMappingAlpha[TerrainIndex3] > 0.f
-			|| TerrainMappingAlpha[TerrainIndex4] > 0.f)
+		if (hasOverlay)
 		{
 			if ((gMapManager->currentMap == WD_7ATLANSE || g_TerrainDoppel3) && TerrainMappingLayer2[TerrainIndex1] == 5)
 			{
@@ -2376,7 +2664,7 @@ void RenderTerrainFace(float xf, float yf, int xi, int yi, float lodf)
 				Texture = TerrainMappingLayer2[TerrainIndex1];
 				if (Texture != 5)
 					Water = false;
-				else if (g_LorenciaWaterActive)
+				else if (g_SurfaceWaterActive)
 					Water = true;
 				if (Texture != 255)
 				{
@@ -2400,7 +2688,8 @@ void RenderTerrainFace(float xf, float yf, int xi, int yi, float lodf)
 			if (pBitmap)
 			{
 				float Height = pBitmap->Height * 2.f;
-				BindTexture(Texture);
+				if (!g_TerrainGrassBatch)
+					BindTexture(Texture);
 
 				if (g_TerrainPKField || g_TerrainDoppel2)
 					EnableAlphaBlend();
@@ -2473,11 +2762,28 @@ void RenderTerrainFace(float xf, float yf, int xi, int yi, float lodf)
 					glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 				}
 
-				glVertexPointer(3, GL_FLOAT, 0, TerrainVertex);
-				glColorPointer(4, GL_FLOAT, 0, colors);
-				glTexCoordPointer(2, GL_FLOAT, 0, TerrainTextureCoord);
+                if (g_TerrainGrassBatch)
+                {
+                    if (g_TerrainGrassTexture != Texture ||
+                        g_TerrainGrassVertexCount == _countof(g_TerrainGrassVertices))
+                        FlushTerrainGrassBatch();
 
-				glDrawArrays(GL_QUADS, 0, 4);
+                    g_TerrainGrassTexture = Texture;
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        auto& vertex = g_TerrainGrassVertices[g_TerrainGrassVertexCount++];
+                        memcpy(vertex.position, TerrainVertex[i], sizeof(vertex.position));
+                        memcpy(vertex.color, colors[i], sizeof(vertex.color));
+                        memcpy(vertex.uv, TerrainTextureCoord[i], sizeof(vertex.uv));
+                    }
+                }
+                else
+                {
+                    glVertexPointer(3, GL_FLOAT, 0, TerrainVertex);
+                    glColorPointer(4, GL_FLOAT, 0, colors);
+                    glTexCoordPointer(2, GL_FLOAT, 0, TerrainTextureCoord);
+                    glDrawArrays(GL_QUADS, 0, 4);
+                }
 
 				if (!g_TerrainGrassClientArraysActive)
 				{
@@ -2559,6 +2865,8 @@ bool RenderTerrainTile(float xf, float yf, int xi, int yi, float lodf, int lodi,
 	Vector(sx + TERRAIN_SCALE, sy, BackTerrainHeight[TerrainIndex2], TerrainVertex[1]);
 	Vector(sx + TERRAIN_SCALE, sy + TERRAIN_SCALE, BackTerrainHeight[TerrainIndex3], TerrainVertex[2]);
 	Vector(sx, sy + TERRAIN_SCALE, BackTerrainHeight[TerrainIndex4], TerrainVertex[3]);
+	if (!Flag && lodi == 1)
+		ApplyShoreOffsets();
 
 	if ((TerrainWall[TerrainIndex1] & TW_HEIGHT) == TW_HEIGHT)
 		TerrainVertex[0][2] = g_fSpecialHeight;
@@ -2681,6 +2989,8 @@ void RenderTerrainTile_After(float xf, float yf, int xi, int yi, float lodf, int
 	Vector(sx + TERRAIN_SCALE, sy, BackTerrainHeight[TerrainIndex2], TerrainVertex[1]);
 	Vector(sx + TERRAIN_SCALE, sy + TERRAIN_SCALE, BackTerrainHeight[TerrainIndex3], TerrainVertex[2]);
 	Vector(sx, sy + TERRAIN_SCALE, BackTerrainHeight[TerrainIndex4], TerrainVertex[3]);
+	if (!Flag && lodi == 1)
+		ApplyShoreOffsets();
 
 	if ((TerrainWall[TerrainIndex1] & TW_HEIGHT) == TW_HEIGHT)
 		TerrainVertex[0][2] = g_fSpecialHeight;
@@ -2844,6 +3154,8 @@ float FrustrumY[4];
 extern int GetScreenWidth();
 
 
+static CameraHorizon::Hull g_CameraHorizonHull;
+static bool g_CameraHorizonActive=false;
 void CreateFrustrum2D(vec3_t Position)
 {
 	float Width = 0.0f;
@@ -3116,6 +3428,7 @@ void CreateFrustrum2D(vec3_t Position)
 
 bool TestFrustrum2D(float x, float y, float Range)
 {
+	if(g_CameraHorizonActive)return g_CameraHorizonHull.Contains(x,y,Range);
 	if (!((gmProtect->SceneLogin == 1 && SceneFlag == LOG_IN_SCENE) || (gmProtect->SceneCharacter == 1 && SceneFlag == CHARACTER_SCENE)))
 	{
 		if (SceneFlag == SERVER_LIST_SCENE || SceneFlag == WEBZEN_SCENE || SceneFlag == LOADING_SCENE)
@@ -3143,6 +3456,18 @@ void CreateFrustrum(float Aspect, vec3_t position)
 		Distance *= g_pOption->GetViewDistanceScale();
 	float Width = tanf(CameraFOV * 0.5f * Q_PI / 180.f) * Distance * Aspect + 100.f;
 	float Height = Width * 3.f / 4.f;
+ static DWORD horizonRead=0;static bool horizonEnabled=true;DWORD now=GetTickCount();
+ if(!horizonRead||now-horizonRead>=1000){horizonEnabled=GetPrivateProfileIntA("WorldLighting","CameraHorizon",1,".\\config.ini")!=0;horizonRead=now;}
+ const int world = gMapManager->currentMap;
+ const bool wideHorizon = horizonEnabled && SceneFlag == MAIN_SCENE && (world == WD_0LORENCIA || world == WD_2DEVIAS || world == WD_34CRYWOLF_1ST);
+ g_CameraHorizonActive = wideHorizon;
+ if(wideHorizon){
+  float scale=g_pOption?g_pOption->GetViewDistanceScale():1.f;
+  Distance=CameraHorizon::CullDistance(CameraViewFar,CameraHorizon::WideViewDistanceScale(scale,CameraFOV));
+  GLfloat projection[16];glGetFloatv(GL_PROJECTION_MATRIX,projection);
+  if(projection[0]>.01f&&projection[5]>.01f){Width=Distance/projection[0]+100.f;Height=Distance/projection[5]+100.f;}
+ }
+
 
 	vec3_t Temp[5];
 	Vector(0.f, 0.f, 0.f, Temp[0]);
@@ -3156,8 +3481,10 @@ void CreateFrustrum(float Aspect, vec3_t position)
 	float FrustrumMaxX = 0.f;
 	float FrustrumMaxY = 0.f;
 	float Matrix[3][4];
-
-	GetOpenGLMatrix(Matrix);
+	if (SceneFlag == MAIN_SCENE)
+		memcpy(Matrix, CameraMatrix, sizeof(Matrix));
+	else
+		GetOpenGLMatrix(Matrix);
 
 	for (int i = 0; i < 5; i++)
 	{
@@ -3221,6 +3548,7 @@ void CreateFrustrum(float Aspect, vec3_t position)
 	FrustrumFaceD[3] = -DotProduct(FrustrumVertex[0], FrustrumFaceNormal[3]);
 	FrustrumFaceD[4] = -DotProduct(FrustrumVertex[1], FrustrumFaceNormal[4]);
 
+	if(g_CameraHorizonActive)g_CameraHorizonHull.Build(FrustrumVertex);
 	CreateFrustrum2D(position);
 }
 
@@ -3403,14 +3731,15 @@ void InitTerrainLight()
 			windKarutanByX[xi] = sinf(WindSpeed1 + xf * 50.f) * WindScale1;
 	}
 
-	for (int yi = minY; yi <= maxY; ++yi)
+	if (rowCount > 0)
 	{
-		for (int xi = minX; xi <= maxX; ++xi)
+		const size_t windRowBytes = static_cast<size_t>(rowCount) * sizeof(float);
+		for (int yi = minY; yi <= maxY; ++yi)
 		{
-			const int index = TERRAIN_INDEX(xi, yi);
-			TerrainGrassWind[index] = windByX[xi];
+			const int index = TERRAIN_INDEX(minX, yi);
+			memcpy(&TerrainGrassWind[index], &windByX[minX], windRowBytes);
 			if (karutan)
-				g_fTerrainGrassWind1[index] = windKarutanByX[xi];
+				memcpy(&g_fTerrainGrassWind1[index], &windKarutanByX[minX], windRowBytes);
 		}
 	}
 }
@@ -3533,16 +3862,28 @@ void RenderTerrainBlock(float xf, float yf, int xi, int yi, bool EditFlag)
 
 void RenderTerrainVisibleTiles(bool EditFlag)
 {
-	int grassStride = 1;
+	const int pressure = FrameLoad::Level();
+    int grassStride = pressure == 2 ? 4 : (pressure == 1 ? 2 : 1);
 	if (RealRenderFPS > 0.0f && RealRenderFPS < 40.0f)
 		grassStride = 4;
 	else if (RealRenderFPS > 0.0f && RealRenderFPS < 55.0f)
-		grassStride = 2;
+		grassStride = (std::max)(grassStride, 2);
 
 	for (int i = 0; i < g_TerrainVisibleTileCount; ++i)
 	{
 		const int xi = g_TerrainVisibleTiles[i].x;
 		const int yi = g_TerrainVisibleTiles[i].y;
+
+		if (!g_TerrainChaosCastle)
+		{
+			const int tile = TERRAIN_INDEX(xi, yi);
+			if ((TerrainWall[tile] & TW_NOGROUND) ||
+				TerrainMappingAlpha[tile] > 0.f ||
+				TerrainMappingAlpha[TERRAIN_INDEX(xi + 1, yi)] > 0.f ||
+				TerrainMappingAlpha[TERRAIN_INDEX(xi + 1, yi + 1)] > 0.f ||
+				TerrainMappingAlpha[TERRAIN_INDEX(xi, yi + 1)] > 0.f)
+				continue;
+		}
 
 		// This function is the second (grass) pass. Keep every nearby tile and
 		// thin only distant grass cards while the renderer is over budget. The
@@ -3637,13 +3978,129 @@ void RenderTerrainFrustrum_After(bool EditFlag)
 extern int SelectMapping;
 extern void RenderCharactersClient();
 
+namespace {
+void UpdateShorelineMaterial(bool editing, bool settingsReloaded)
+{
+	auto& shore = LorenciaWaterMaterial::Shore();
+	static bool enabled = true;
+	static int lastWorld = -1;
+	static unsigned lastGeneration = 0;
+	static bool lastEnabled = false;
+	if (settingsReloaded)
+		enabled = GetPrivateProfileIntA("WaterVisual", "SmoothShorelines", 1, ".\\config.ini") != 0;
+
+	const int world = gMapManager->currentMap;
+	g_SmoothShoreGeometry = enabled && !editing && SceneFlag == MAIN_SCENE && IsSurfaceWaterMap(world);
+	shore.enabled = g_SmoothShoreGeometry && g_SurfaceWaterActive;
+	shore.bed = false;
+	shore.fadeBankEdge = false;
+	if (world != lastWorld || lastGeneration != g_TerrainMappingGeneration || lastEnabled != g_SmoothShoreGeometry)
+	{
+		lastWorld = world;
+		lastGeneration = g_TerrainMappingGeneration;
+		lastEnabled = g_SmoothShoreGeometry;
+		g_BridgeWaterLevels.clear();
+		memset(g_ShoreOffsets, 0, sizeof(g_ShoreOffsets));
+		if (g_SmoothShoreGeometry)
+		{
+			// Each coverage texel describes the actual tile center. Alpha is
+			// interpolated from the four map corners as in the terrain renderer.
+			for (int y = 0; y < 256; ++y)
+			for (int x = 0; x < 256; ++x)
+			{
+				const int tile = y * 256 + x;
+				const int right = y * 256 + (std::min)(255, x + 1);
+				const int down = (std::min)(255, y + 1) * 256 + x;
+				const int diagonal = (std::min)(255, y + 1) * 256 + (std::min)(255, x + 1);
+				const float alpha = (TerrainMappingAlpha[tile] + TerrainMappingAlpha[right] +
+					TerrainMappingAlpha[down] + TerrainMappingAlpha[diagonal]) * .25f;
+				const bool baseWater = TerrainMappingLayer1[tile] == 5;
+				const bool overlayWater = TerrainMappingLayer2[tile] == 5;
+				const float coverage = baseWater ? (TerrainMappingLayer2[tile] == 255 || overlayWater ? 1.f : 1.f - alpha) :
+					(overlayWater ? alpha : 0.f);
+				g_ShoreCoverage[tile] = static_cast<unsigned char>(255.f * fmaxf(0.f, fminf(1.f, coverage)));
+			}
+
+			// Every tile sharing a corner gets the identical displacement. A
+			// single wet/dry quadrant marks a square shoreline corner.
+			// The 20% displacement keeps both triangles valid for all 512
+			// possible neighboring wet/dry arrangements.
+			constexpr float round = TERRAIN_SCALE * .20f;
+			const int xDirection[4] = { -1, 1, -1, 1 };
+			const int yDirection[4] = { -1, -1, 1, 1 };
+			for (int y = 1; y < 255; ++y)
+			for (int x = 1; x < 255; ++x)
+			{
+				const int vertex = y * 256 + x;
+				const int tiles[4] = { vertex - 257, vertex - 256, vertex - 1, vertex };
+				bool water[4];
+				int count = 0;
+				bool special = false;
+				for (int i = 0; i < 4; ++i)
+				{
+					water[i] = g_ShoreCoverage[tiles[i]] >= 128;
+					count += water[i] ? 1 : 0;
+					special |= (TerrainWall[tiles[i]] & (TW_NOGROUND | TW_HEIGHT)) != 0;
+				}
+				if (special || (count != 1 && count != 3))
+					continue;
+				for (int i = 0; i < 4; ++i)
+				{
+					if (water[i] == (count == 1))
+					{
+						g_ShoreOffsets[vertex] = { round * xDirection[i], round * yDirection[i] };
+						break;
+					}
+				}
+			}
+
+			GLint old;
+			glGetIntegerv(GL_TEXTURE_BINDING_2D, &old);
+			if (!shore.mask)
+				glGenTextures(1, &shore.mask);
+			glBindTexture(GL_TEXTURE_2D, shore.mask);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE8, 256, 256, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, g_ShoreCoverage);
+			glBindTexture(GL_TEXTURE_2D, old);
+		}
+	}
+	if (shore.enabled)
+	{
+		auto* bank = Bitmaps.GetTexture(BITMAP_MAPTILE);
+		shore.bank = bank ? bank->TextureNumber : 0;
+		if (bank && bank->Width > 0 && bank->Height > 0)
+		{
+			shore.scaleU = .64f / bank->Width;
+			shore.scaleV = .64f / bank->Height;
+		}
+	}
+}
+}
+
 void RenderTerrain(bool EditFlag)
 {
-    if (EditFlag) LorenciaWaterSSR::Reset(false);
+    const auto terrainStart = std::chrono::steady_clock::now();
+    bool settingsReloaded = false;
+    double settingsCheckMs = 0.0;
+    double worldVisualMs = 0.0;
+    double terrainMaterialMs = 0.0;
+    if (EditFlag) { g_SmoothShoreGeometry = false; LorenciaWaterSSR::Reset(false);LorenciaWaterMaterial::Shore().enabled=false;LorenciaWaterMaterial::Shore().bed=false; }
 	if (!EditFlag)
 	{
-		UpdateTerrainWorldVisual();
-        LorenciaWaterSSR::Reset(g_LorenciaWaterActive && g_LorenciaWaterMaterial && g_LorenciaWaterReflections);
+        settingsReloaded = TerrainVisualConfigChanged();
+        const auto settingsChecked = std::chrono::steady_clock::now();
+        settingsCheckMs = std::chrono::duration<double, std::milli>(settingsChecked - terrainStart).count();
+        UpdateTerrainWorldVisual(settingsReloaded);
+        const auto visualEnd = std::chrono::steady_clock::now();
+        worldVisualMs = std::chrono::duration<double, std::milli>(visualEnd - settingsChecked).count();
+        TerrainShaderMaterial::Update(settingsReloaded);
+        UpdateShorelineMaterial(EditFlag, settingsReloaded);
+        terrainMaterialMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - visualEnd).count();
+        LorenciaWaterSSR::Reset(g_SurfaceWaterActive && g_LorenciaWaterMaterial && (g_TerrainMapIndex != WD_0LORENCIA || g_LorenciaProceduralWater) && g_LorenciaWaterReflections);
         LorenciaRainPuddles::Update(g_LorenciaWaterActive && g_LorenciaWaterMaterial && g_LorenciaWaterReflections && g_LorenciaRainPuddles, g_TerrainWorldRain);
 		if (++g_TerrainWorldColorGeneration == 0)
 		{
@@ -3720,6 +4177,7 @@ void RenderTerrain(bool EditFlag)
 	g_TerrainVisibleTileCount = 0;
 	g_TerrainVisibleTileOverflow = false;
     g_TerrainCollectVisibleTiles = !EditFlag;
+    BeginBridgeWater();
     static const bool arenaBatchEnabled = GetPrivateProfileIntA("Renderer", "ArenaTerrainBatch", 1, ".\\config.ini") != 0;
     static const bool terrainBatchEnabled = GetPrivateProfileIntA("Renderer", "TerrainBatch", 1, ".\\config.ini") != 0;
     const bool mapBatchEnabled = gMapManager->currentMap == WD_6STADIUM ? arenaBatchEnabled : terrainBatchEnabled;
@@ -3733,11 +4191,19 @@ void RenderTerrain(bool EditFlag)
     g_ArenaTerrainAlphaTiles = 0;
     g_ArenaTerrainDrawCalls = 0;
     const auto terrainBaseStart = std::chrono::steady_clock::now();
+    if (g_ArenaTerrainBatchActive)
+        glAlphaFunc(GL_GREATER, 0.25f);
+    const bool modernTarkan = !EditFlag && SceneFlag == MAIN_SCENE && gMapManager->currentMap == WD_8TARKAN &&
+        GLEW_VERSION_3_3; // Material-only: never switch the login, BMD or postprocess backend.
+    if (modernTarkan) TarkanGround::Material().Begin(settingsReloaded);
     RenderTerrainFrustrum(EditFlag);
     FlushArenaTerrainBatch();
+    if (modernTarkan) TarkanGround::Material().End();
+    RenderBridgeWater();
     const double terrainBaseMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - terrainBaseStart).count();
     double terrainGrassMs = 0.0;
+    g_TerrainGrassDrawCalls = 0;
     const bool arenaBatchUsed = g_ArenaTerrainBatchActive;
     g_ArenaTerrainBatchActive = false;
     g_TerrainCollectVisibleTiles = false;
@@ -3768,13 +4234,21 @@ void RenderTerrain(bool EditFlag)
 			glEnableClientState(GL_VERTEX_ARRAY);
 			glEnableClientState(GL_COLOR_ARRAY);
 			glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-			g_TerrainGrassClientArraysActive = true;
+            g_TerrainGrassClientArraysActive = true;
+            // These modes interleave other draws or change blending inside the grass pass.
+            g_TerrainGrassBatch = SceneFlag == MAIN_SCENE &&
+                !g_TerrainChaosCastle && !g_TerrainPKField && !g_TerrainDoppel2;
+#ifdef SHOW_PATH_INFO
+            g_TerrainGrassBatch = false;
+#endif
 
 			if (g_TerrainVisibleTileOverflow)
 				RenderTerrainFrustrum(EditFlag);
 			else
 				RenderTerrainVisibleTiles(EditFlag);
 
+            FlushTerrainGrassBatch();
+            g_TerrainGrassBatch = false;
             terrainGrassMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - terrainGrassStart).count();
 			g_TerrainGrassClientArraysActive = false;
@@ -3789,18 +4263,24 @@ void RenderTerrain(bool EditFlag)
 		RenderPointers();
 		EnableDepthTest();
 	}
-    if (!EditFlag && SceneFlag == MAIN_SCENE)
+    static const bool terrainStatsEnabled = GetPrivateProfileIntA("Renderer", "Stats", 0, ".\\config.ini") != 0;
+    if (terrainStatsEnabled && !EditFlag && SceneFlag == MAIN_SCENE)
     {
         static DWORD lastArenaBatchLog = 0;
         const DWORD now = GetTickCount();
-        if (now - lastArenaBatchLog >= 5000)
+        const double terrainMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - terrainStart).count();
+        const double terrainSetupMs = std::chrono::duration<double, std::milli>(terrainBaseStart - terrainStart).count();
+        const double terrainFinishMs = (std::max)(0.0, terrainMs - terrainSetupMs - terrainBaseMs - terrainGrassMs);
+        const bool terrainSpike = terrainMs >= 8.0;
+        if (now - lastArenaBatchLog >= (terrainSpike ? 1000u : 5000u))
         {
             lastArenaBatchLog = now;
             FILE* profile = fopen("MapTerrainBatchProfile.log", "ab");
             if (profile)
             {
-                fprintf(profile, "Time=%lu World=%d Batched=%d OpaqueTiles=%d AlphaTiles=%d DrawCalls=%d BaseMs=%.3f GrassMs=%.3f VisibleTiles=%d FPS=%.1f\r\n",
-                    now, gMapManager->currentMap, arenaBatchUsed ? 1 : 0, g_ArenaTerrainTiles, g_ArenaTerrainAlphaTiles, g_ArenaTerrainDrawCalls, terrainBaseMs, terrainGrassMs, g_TerrainVisibleTileCount, RealRenderFPS);
+                fprintf(profile, "Time=%lu PID=%lu World=%d Batched=%d OpaqueTiles=%d AlphaTiles=%d DrawCalls=%d TotalBeforeLogMs=%.3f SetupMs=%.3f ConfigCheckMs=%.3f ConfigReload=%d WorldVisualMs=%.3f MaterialsMs=%.3f BaseMs=%.3f GrassMs=%.3f FinishMs=%.3f GrassBatchDrawCalls=%d VisibleTiles=%d FPS=%.1f\r\n",
+                    now, GetCurrentProcessId(), gMapManager->currentMap, arenaBatchUsed ? 1 : 0, g_ArenaTerrainTiles, g_ArenaTerrainAlphaTiles, g_ArenaTerrainDrawCalls, terrainMs, terrainSetupMs, settingsCheckMs, settingsReloaded ? 1 : 0, worldVisualMs, terrainMaterialMs, terrainBaseMs, terrainGrassMs, terrainFinishMs, g_TerrainGrassDrawCalls, g_TerrainVisibleTileCount, RealRenderFPS);
                 fclose(profile);
             }
         }

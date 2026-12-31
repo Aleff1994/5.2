@@ -9,6 +9,7 @@
 #include "ZzzCharacter.h"
 #include "ZzzInterface.h"
 #include "ZzzInventory.h"
+#include "IndependentTierView.h"
 #include "UIControls.h"
 #include "CSChaosCastle.h"
 #include "PersonalShopTitleImp.h"
@@ -241,10 +242,15 @@ void SEASON3B::CNewUINameWindow::RenderName()
 			RenderItemName(&Items[SelectedItem], SelectedItem, &Items[SelectedItem].Object, Items[SelectedItem].Item.Level, Items[SelectedItem].Item.Option1, Items[SelectedItem].Item.ExtOption, false);
 			// Exibe a ficha completa do item dropado ao passar o mouse.
 			// Zen nao possui atributos de equipamento para mostrar.
-			if (g_pNewItemTooltip != NULL && Items[SelectedItem].Item.Type != 7183)
+			// The client can hide the ground card independently of the inventory.
+			static const bool showDetails = GetPrivateProfileIntA("Interface", "ShowGroundItemTooltip", 1, ".\\config.ini") != 0;
+			if (showDetails && !gmProtect->HideGroundItemTooltip && g_pNewItemTooltip != NULL && Items[SelectedItem].Item.Type != 7183)
 			{
+				auto& tierView=IndependentTierView::Get();
+				tierView.groundHover=SelectedItem;
 				g_pNewItemTooltip->RenderItemTooltip((int)MouseX + 12, (int)MouseY - 10,
 					&Items[SelectedItem].Item, false, 0, false, true);
+				tierView.groundHover=-1;
 			}
 		}
 	}

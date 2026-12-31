@@ -127,6 +127,15 @@ void RenderTimes();
 void RenderHPBar(int ScreenX, int ScreenY, float Width, float percent, bool scale);
 void RenderSDBar(int ScreenX, int ScreenY, float Width, float percent, bool scale);
 void RenderPartyHP();
+void GetHeadStatusAnchor(CHARACTER* character, int index, int& screenX, int& screenY);
+float GetPlayerHeadStatusWidthPixels();
+bool UsesIllustratedPlayerHeadStatus();
+enum
+{
+	IMAGE_ILLUSTRATED_HEAD_FRAME = 35610,
+	IMAGE_ILLUSTRATED_HEAD_HP = 35611,
+	IMAGE_ILLUSTRATED_HEAD_SD = 35612
+};
 void RenderDeathEffect();
 void SetPositionIME_Wnd(float x, float y);
 

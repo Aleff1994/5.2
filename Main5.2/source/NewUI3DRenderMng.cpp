@@ -185,7 +185,8 @@ bool SEASON3B::CNewUI3DCamera::Render()
 		glMatrixMode(GL_MODELVIEW);
 		glPushMatrix();
 		glLoadIdentity();
-		GetOpenGLMatrix(CameraMatrix);
+		const float identityCamera[3][4] = { { 1.f, 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f, 0.f } };
+		memcpy(CameraMatrix, identityCamera, sizeof(identityCamera));
 		EnableDepthTest();
 		EnableDepthMask();
 		glClear(GL_DEPTH_BUFFER_BIT);

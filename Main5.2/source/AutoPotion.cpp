@@ -109,6 +109,11 @@ void CAutoPotion::ProcessMainThread()
     // igual o original fazia - so que agora sempre pela thread principal,
     // que e' a parte que realmente importava pra seguranca.
 
+    if (!this->m_Potion.load())
+    {
+        this->m_WantsUsePotion = false;
+        return;
+    }
     if (!this->m_WantsUsePotion)
         return;
 

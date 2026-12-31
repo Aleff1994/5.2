@@ -10,12 +10,20 @@ typedef struct
 	int MonsterCount;
 } INVASION_MONSTER_INFO;
 
+struct INVASION_MAP_ZONE
+{
+	BYTE map, x, y;
+	WORD total, alive;
+	bool bossAlive;
+};
+
 typedef struct
 {
 	int index;
 	std::string Name;
 	DWORD TimeRemaing;
 	std::vector<INVASION_MONSTER_INFO> total_monster;
+	std::vector<INVASION_MAP_ZONE> zones;
 }INVASION_GLOBAL_INFO;
 
 typedef std::map<int, INVASION_GLOBAL_INFO> type_map_invasion;
@@ -37,10 +45,14 @@ namespace SEASON3B
 		void SetMonsterKill(int Index, int MonsterIndex, int Monster_Kill, int MonsterCount);
 		void SetMonsterCount(int Index, int MonsterIndex, int Monster_Kill, int MonsterCount);
 		void SetPos(float RenderFrameX, float RenderFrameY);
+		void SetMapZones(int index, std::vector<INVASION_MAP_ZONE>& zones);
 
 		void Update();
 		bool UpdateMouseEvent();
 		void RenderFrame(float RenderFrameX, float RenderFrameY);
+		bool RenderAgendaMap(float left, float top);
+		bool RenderAgendaPortrait(float x, float y, float width, float height);
+		bool RenderAgendaBoss(int monsterIndex, const char* name, float x, float y, float width, float height);
 		void RenderBossHover(const INVASION_MONSTER_INFO* boss, float anchorY);
 
 		void NextInvasion();
@@ -63,6 +75,12 @@ namespace SEASON3B
 		float m_BossPreviewCenterZ;
 		float m_BossPreviewMeasuredSize;
 
+		DWORD m_LastAgendaPreview = 0;
+		size_t m_SelectedZone = 0;
+		int m_MapLoaded = -1;
+		bool m_MapAvailable = false;
+		bool HandleMapClick(float left, float top, const INVASION_GLOBAL_INFO& invasion);
+		void RenderMapPanel(float left, float top, const INVASION_GLOBAL_INFO& invasion);
 		void ClearBossPreview();
 		bool EnsureBossPreview(int monsterIndex);
 		void RenderBossPreview3D(float x, float y, float width, float height);

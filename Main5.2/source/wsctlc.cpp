@@ -199,13 +199,8 @@ BOOL CWsctlc::Close()
 {
 	if (m_bGame)
 	{
-		if (g_bGameServerConnected == TRUE)
-		{
-			if (CheckSocketPort(m_socket) != 0)
-			{
-				g_pReconnectUI->ReconnectOnCloseSocket();
-			}
-		}
+		if (g_bGameServerConnected == TRUE && g_pReconnectUI)
+			g_pReconnectUI->ReconnectOnCloseSocket();
 		g_bGameServerConnected = FALSE;
 	}
 

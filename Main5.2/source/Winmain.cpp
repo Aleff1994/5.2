@@ -1,6 +1,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////
 #include "stdafx.h"
+#include "HeartbeatSchedule.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define WIN32_EXTRA_LEAN
@@ -256,9 +257,19 @@ int GetMp3PlayPosition()
 	return wzAudioGetStreamOffsetRange();
 }
 
+static HeartbeatSchedule g_HeartbeatSchedule;
+
 void CheckHack(void)
 {
-	SendCheck();
+    if (!g_bGameServerConnected) { g_HeartbeatSchedule.Reset(); return; }
+    SendCheck();
+    g_HeartbeatSchedule.Record(GetTickCount());
+}
+
+void MaintainGameHeartbeat(void)
+{
+    if (!g_bGameServerConnected) { g_HeartbeatSchedule.Reset(); return; }
+    if (g_HeartbeatSchedule.Due(GetTickCount())) CheckHack();
 }
 
 GLvoid KillGLWindow(GLvoid)
@@ -571,8 +582,11 @@ bool CreateOpenglWindow()
 	pfd.nVersion = 1;
 	pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
 	pfd.iPixelType = PFD_TYPE_RGBA;
-	pfd.cColorBits = 16;
-	pfd.cDepthBits = 16;
+    const bool highPrecisionBuffers=GetPrivateProfileIntA("GraphicsEngine","HighPrecisionBuffers",1,".\\config.ini")!=0;
+    pfd.cColorBits = highPrecisionBuffers?24:16;
+    pfd.cAlphaBits = highPrecisionBuffers?8:0;
+    pfd.cDepthBits = highPrecisionBuffers?24:16;
+    pfd.cStencilBits = highPrecisionBuffers?8:0;
 
 	if (!(g_hDC = GetDC(gwinhandle->GethWnd())))
 	{
@@ -779,7 +793,7 @@ bool CreateOpenglWindow()
 		}
 	}
 
-	const bool modernVisualTest = true;
+	const bool modernVisualTest = GetPrivateProfileIntA("Renderer", "ModernVisualTest", 0, rendererIniPath) != 0;
 	if (modernVisualTest)
 	{
 		if (renderCapabilities.SupportsOpenGL33())

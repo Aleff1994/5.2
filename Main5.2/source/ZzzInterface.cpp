@@ -2,6 +2,9 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "ThinTextOutline.h"
+#include "Look2MatrixSettings.h"
+extern HFONT GetWorldHeadLabelFont(bool guild);
 #include "CGMProtect.h"
 #include <imm.h>
 #include "UIManager.h"
@@ -550,15 +553,120 @@ void ScrollNotice()
 	}
 }
 
+#ifdef SHUTDOWN_SCALEFORM_INFO
+namespace
+{
+	struct CenterNotice
+	{
+		std::string text;
+		int style;
+		DWORD started;
+	};
+
+	CenterNotice centerLines[MAX_NOTICE];
+	int centerCount = 0;
+	const DWORD noticeDuration = 6000;
+
+	void PushCenterNotice(const char* text, int style, DWORD now)
+	{
+		if (!text || !*text) return;
+		if (centerCount == MAX_NOTICE)
+		{
+			for (int i = 1; i < centerCount; ++i)
+				centerLines[i - 1] = centerLines[i];
+			--centerCount;
+		}
+		centerLines[centerCount++] = { text, style, now };
+	}
+
+	void DrawCenterNotices()
+	{
+		const DWORD now = GetTickCount();
+		int live = 0;
+		for (int i = 0; i < centerCount; ++i)
+		{
+			if (now - centerLines[i].started >= noticeDuration) continue;
+			if (live != i) centerLines[live] = centerLines[i];
+			++live;
+		}
+		centerCount = live;
+		if (!live) return;
+
+		static HFONT bold = CreateFontA(-17, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+			DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+			DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
+		const HFONT savedFont = g_pRenderText->GetFont();
+		const DWORD savedColor = g_pRenderText->GetTextColor();
+		const DWORD savedBg = g_pRenderText->GetBgColor();
+		g_pRenderText->SetFont(bold ? bold : g_hFontBold);
+		g_pRenderText->SetBgColor(0);
+		EnableAlphaTest();
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+		const ThinTextOutline outline(true);
+		int y = WindowHeight * 5 / 8 + 10;
+		const int maxWidth = (std::max)(1, static_cast<int>(WindowWidth) - 24);
+		// Newest notice stays at the original baseline. Older messages move up.
+		for (int i = live - 1; i >= 0; --i)
+		{
+			const CenterNotice& entry = centerLines[i];
+			const DWORD remaining = noticeDuration - (now - entry.started);
+			const BYTE alpha = static_cast<BYTE>((std::min)(500UL, remaining) * 255 / 500);
+			switch (entry.style)
+			{
+			case 0: g_pRenderText->SetTextColor(255, 205, 85, alpha); break;
+			case 2: g_pRenderText->SetTextColor(50, 226, 134, alpha); break;
+			default: g_pRenderText->SetTextColor(255, 255, 255, alpha); break;
+			}
+
+			const char* text = entry.text.c_str();
+			int length = static_cast<int>(entry.text.size());
+			while (length > 0)
+			{
+				SIZE size = {};
+				g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), text, length, &size);
+				int split = 0;
+				if (size.cx > maxWidth)
+				{
+					// Take a suffix that fits, preferring whole words.
+					int low = 0, high = length - 1;
+					while (low < high)
+					{
+						const int mid = (low + high) / 2;
+						SIZE tail = {};
+						g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), text + mid, length - mid, &tail);
+						if (tail.cx > maxWidth) low = mid + 1;
+						else high = mid;
+					}
+					split = low;
+					const size_t space = entry.text.find(' ', low);
+					if (space < static_cast<size_t>(length - 1)) split = static_cast<int>(space) + 1;
+				}
+				y -= (std::max)(18, static_cast<int>(size.cy) + 2);
+				const std::string line(text + split, length - split);
+				g_pRenderText->RenderTextClipped(WindowWidth / 2, y, line.c_str(), 0, 0, RT3_WRITE_CENTER);
+				length = split;
+				while (length && text[length - 1] == ' ') --length;
+			}
+		}
+		g_pRenderText->SetFont(savedFont);
+		g_pRenderText->SetTextColor(savedColor);
+		g_pRenderText->SetBgColor(savedBg);
+	}
+}
+#endif
+
 void ClearNotice(void)
 {
+#ifdef SHUTDOWN_SCALEFORM_INFO
+	centerCount = 0;
+#endif
 	memset(Notice, 0, sizeof(NOTICE) * MAX_NOTICE);
 }
 
 void CreateNotice(char* Text, int Color)
 {
 #ifdef SHUTDOWN_SCALEFORM_INFO
-	gfxNotice::addNoticeText(Text, Color);
+	PushCenterNotice(Text, Color, GetTickCount());
 #else
 	SIZE Size;
 	g_pRenderText->SetFont(g_hFontBold);
@@ -599,6 +707,9 @@ void MoveNotices()
 
 void RenderNotices()
 {
+	if (SceneFlag == LOG_IN_SCENE)
+		return;
+
 	if (g_pOption != NULL && !g_pOption->IsGlobalMessagesEnabled()) return;
 #ifdef KJH_ADD_INGAMESHOP_UI_SYSTEM
 	if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_INGAMESHOP) == true)
@@ -607,6 +718,7 @@ void RenderNotices()
 
 #ifdef SHUTDOWN_SCALEFORM_INFO
 	gfxinit->Render(0);
+	DrawCenterNotices();
 #else
 	EnableAlphaTest();
 	glColor3f(1.f, 1.f, 1.f);
@@ -615,10 +727,11 @@ void RenderNotices()
 	int RenderFrameX = pos_center() + 320;
 	int RenderFrameY = pos_botton() + 300;
 
-	g_pRenderText->SetFont(g_hFontBold);
+	g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 
 	for (int i = 0; i < MAX_NOTICE; i++)
 	{
+		if (!Notice[i].Text[0]) continue;
 		NOTICE* n = &Notice[i];
 		if (n->Color == 0)
 		{
@@ -1400,10 +1513,10 @@ int	getTargetCharacterKey(CHARACTER* c, int selected, int Key)
 							targetkey = sc->Key;
 						}
 					}
-					else if (sc->GuildRelationShip || g_pPartyManager->IsPartyMember(SelectedCharacter))
+					else if (sc->GuildRelationShip || g_pPartyManager->IsPartyMemberChar(sc))
 					{
-						if (strcmp(GuildMark[Hero->GuildMarkIndex].GuildName, GuildMark[c->GuildMarkIndex].GuildName)
-							&& !g_pPartyManager->IsPartyMember(SelectedCharacter))
+						if (strcmp(GuildMark[Hero->GuildMarkIndex].GuildName, GuildMark[sc->GuildMarkIndex].GuildName)
+							&& !g_pPartyManager->IsPartyMemberChar(sc))
 						{
 							targetkey = -1;
 						}
@@ -3221,6 +3334,8 @@ void ActionMovementGet(CHARACTER* c, OBJECT* o)
 	}
 }
 
+extern void RememberNpcTalk(int index, CHARACTER* npc);
+
 void ActionMovementTalk(CHARACTER* c, OBJECT* o)
 {
 	MouseUpdateTimeMax = 12;
@@ -3369,6 +3484,7 @@ void ActionMovementTalk(CHARACTER* c, OBJECT* o)
 					SendRequestPetInfo(PET_TYPE_DARK_SPIRIT, 0, EQUIPMENT_WEAPON_LEFT);
 			}
 		}
+		RememberNpcTalk(TargetNpc, tc);
 		TargetNpc = -1;
 	}
 }
@@ -7242,7 +7358,9 @@ void MoveHero()
 					}
 					else
 					{
-						if (CheckArrow() || gCharacterManager.GetBaseClass(Hero->Class) != CLASS_ELF)
+						const bool altarTalk = c->MovementType == MOVEMENT_TALK && M34CryWolf1st::IsCyrWolf1st()
+							&& TargetType >= MODEL_CRYWOLF_ALTAR1 && TargetType <= MODEL_CRYWOLF_ALTAR5;
+						if (altarTalk || CheckArrow() || gCharacterManager.GetBaseClass(Hero->Class) != CLASS_ELF)
 							Action(c, o, false);
 						else
 							SetPlayerStop(Hero);
@@ -7613,6 +7731,23 @@ int SelectItem()
 	return -1;
 }
 
+static bool CanPickOnTile(OBJECT* o)
+{
+	BOOL bCanTalk = TRUE;
+	if (gMapManager->currentMap == WD_0LORENCIA || gMapManager->currentMap == WD_2DEVIAS)
+	{
+		int Index = ((int)o->Position[1] / (int)TERRAIN_SCALE) * 256 + ((int)o->Position[0] / (int)TERRAIN_SCALE);
+		if (Index < 0 || Index >= 256 * 256) return false;
+		if ((gMapManager->currentMap == WD_0LORENCIA && TerrainMappingLayer1[Index] == 4) ||
+			(gMapManager->currentMap == WD_2DEVIAS && TerrainMappingLayer1[Index] == 3))
+		{
+			if (TerrainMappingLayer1[Index] != HeroTile && (gMapManager->currentMap == WD_2DEVIAS && HeroTile != 11))
+				bCanTalk = FALSE;
+		}
+	}
+	return bCanTalk == TRUE;
+}
+
 int SelectCharacter(BYTE Kind)
 {
 	bool Main = true;
@@ -7712,18 +7847,7 @@ int SelectCharacter(BYTE Kind)
 
 					if (fNewDist < fNearestDist)
 					{
-						BOOL bCanTalk = TRUE;
-						if (gMapManager->currentMap == WD_0LORENCIA || gMapManager->currentMap == WD_2DEVIAS)
-						{
-							int Index = ((int)o->Position[1] / (int)TERRAIN_SCALE) * 256 + ((int)o->Position[0] / (int)TERRAIN_SCALE);
-							if ((gMapManager->currentMap == WD_0LORENCIA && TerrainMappingLayer1[Index] == 4) ||
-								(gMapManager->currentMap == WD_2DEVIAS && TerrainMappingLayer1[Index] == 3))
-							{
-								if (TerrainMappingLayer1[Index] != HeroTile && (gMapManager->currentMap == WD_2DEVIAS && HeroTile != 11))
-									bCanTalk = FALSE;
-							}
-						}
-						if (bCanTalk == TRUE)
+						if (CanPickOnTile(o))
 						{
 							iSelected = i;
 							fNearestDist = fNewDist;
@@ -7755,7 +7879,38 @@ int SelectCharacter(BYTE Kind)
 	return iSelected;
 }
 
-static int GetHoveredPlayerMobIndex();
+extern int HoveredPlayerLabel();
+static int GetHoveredPlayerMobIndex(bool command = false);
+
+static bool CanCommandPlayer(CHARACTER* player)
+{
+	if (!player || player == Hero || player->GetKind() != KIND_PLAYER ||
+		!player->m_bIsSelected || player->Dead != 0) return false;
+	OBJECT* o = &player->Object;
+	return o->Live && o->Visible && o->Alpha > 0.f && !g_isCharacterBuff(o, eBuff_CrywolfNPCHide) &&
+		!(battleCastle::IsBattleCastleStart() && g_isCharacterBuff(o, eBuff_Cloaking)) &&
+		CanPickOnTile(o);
+}
+
+static bool ChoosingPlayer()
+{
+	return g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_COMMAND) && g_pCommandWindow &&
+		g_pCommandWindow->GetMouseCursor() == CURSOR_IDSELECT && !(g_pPartyListWindow && g_pPartyListWindow->GetSelectedCharacter() != -1);
+}
+
+int PickCommandPlayer()
+{
+	if (MouseOnWindow || g_pNewUISystem->CheckMouseUse() || !SEASON3B::CheckMouseIn(0, 0, GetScreenWidth(), pos_botton(429)))
+		return -1;
+	const int label = HoveredPlayerLabel();
+	if (label >= 0)
+		return CanCommandPlayer(gmCharacters->GetCharacter(label)) ? label : -1;
+
+	const int hit = SelectCharacter(KIND_PLAYER);
+	if (hit >= 0)
+		return CanCommandPlayer(gmCharacters->GetCharacter(hit)) ? hit : -1;
+	return GetHoveredPlayerMobIndex(true);
+}
 
 int SelectOperate()
 {
@@ -7836,6 +7991,10 @@ void SelectObjects()
 	if (MouseOnWindow || g_pNewUISystem->CheckMouseUse() || !SEASON3B::CheckMouseIn(0, 0, GetScreenWidth(), pos_botton(429)))
 	{
 		g_pPartyManager->SearchPartyMember();
+	}
+	else if (ChoosingPlayer() && Attacking == -1)
+	{
+		SelectedCharacter = PickCommandPlayer();
 	}
 	else if (SEASON3B::IsRepeat(VK_MENU))
 	{
@@ -7937,7 +8096,7 @@ void SelectObjects()
 	// overhead status as a fallback, but only when no other world object won the
 	// selection. This keeps the native priority for NPCs, items and operates.
 	if (SelectedCharacter == -1 && SelectedNpc == -1 && SelectedItem == -1 &&
-		SelectedOperate == -1 && !MouseOnWindow && !g_pNewUISystem->CheckMouseUse())
+		SelectedOperate == -1 && !ChoosingPlayer() && !MouseOnWindow && !g_pNewUISystem->CheckMouseUse())
 	{
 		const int hoveredCharacter = GetHoveredPlayerMobIndex();
 		CHARACTER* hovered = (hoveredCharacter >= 0) ?
@@ -8740,6 +8899,47 @@ static bool IsTexturedHeadBarLook()
 		gmProtect->LookAndFeel == 4 || gmProtect->LookAndFeel == 6);
 }
 
+namespace
+{
+	constexpr float PlayerHeadStatusWidth = 60.f;
+}
+
+void GetHeadStatusAnchor(CHARACTER* character, int index, int& screenX, int& screenY)
+{
+	character->UpdatePosition(index, screenX, screenY);
+	if (gmProtect->LookAndFeel == 2 && character->GetKind() == KIND_PLAYER && !character->SafeZone)
+	{
+		// Project a fixed saddle height, independent of the walk cycle and camera zoom.
+		const int movement = character->GetMovement();
+		const int helper = character->Helper.Type;
+		float saddle = 0.f;
+		if (movement == Movement::Fenrir || helper == MODEL_HELPER + 37)
+			saddle = 75.f;
+		else if (movement == Movement::Horse || helper == MODEL_HELPER + 4)
+			saddle = 85.f;
+		else if (movement == Movement::Uniria || helper == MODEL_HELPER + 2)
+			saddle = 55.f;
+		else if (movement == Movement::Dinorant || helper == MODEL_HELPER + 3)
+			saddle = (World == WD_8TARKAN || World == WD_10HEAVEN) ? 145.f : 85.f;
+
+		if (saddle > 0.f)
+		{
+			const auto& object = character->Object;
+			const float x = object.Position[0], y = object.Position[1];
+			vec3_t top = { x, y, RequestTerrainHeight(x, y) + object.BoundingBoxMax[2] + 40.f + saddle };
+			Projection2(top, &screenX, &screenY);
+			screenY -= 30;
+		}
+	}
+	if (IsTexturedHeadBarLook())
+		screenY += 6;
+}
+
+float GetPlayerHeadStatusWidthPixels()
+{
+	return PlayerHeadStatusWidth * (IsTexturedHeadBarLook() ? g_fScreenRate_x : 1.f);
+}
+
 static bool IsHeadPartyMember(int iCharIndex)
 {
 	for (int p = 0; p < MAX_PARTYS; p++)
@@ -8752,12 +8952,12 @@ static bool IsHeadPartyMember(int iCharIndex)
 	return false;
 }
 
-static int GetHoveredPlayerMobIndex()
+static int GetHoveredPlayerMobIndex(bool command)
 {
 	// SelectObjects() ja executa a colisao 3D/OBB nativa do cliente e grava o
 	// personagem realmente sob o cursor. Ela e mais precisa que qualquer caixa
 	// 2D calculada a partir da cabeca/pes e funciona em todas as resolucoes.
-	if (SelectedCharacter >= 0 && SelectedCharacter < MAX_CHARACTERS_CLIENT)
+	if (!command && SelectedCharacter >= 0 && SelectedCharacter < MAX_CHARACTERS_CLIENT)
 	{
 		CHARACTER* selected = gmCharacters->GetCharacter(SelectedCharacter);
 		if (selected != NULL && selected->Object.Live && selected->Object.Visible &&
@@ -8767,10 +8967,15 @@ static int GetHoveredPlayerMobIndex()
 
 	static float cachedWorldTime = -1.f;
 	static int cachedIndex = -1;
-	if (cachedWorldTime == WorldTime)
+	static int lastX = -1, lastY = -1;
+	static bool lastCommand = false;
+	if (!command && !lastCommand && cachedWorldTime == WorldTime && lastX == MouseX && lastY == MouseY)
 		return cachedIndex;
 
 	cachedWorldTime = WorldTime;
+	lastX = MouseX;
+	lastY = MouseY;
+	lastCommand = command;
 	cachedIndex = -1;
 	int heroCandidate = -1;
 	float bestDistance = 1000000.f;
@@ -8782,6 +8987,7 @@ static int GetHoveredPlayerMobIndex()
 			(candidate->GetKind() != KIND_PLAYER && candidate->GetKind() != KIND_MONSTER))
 			continue;
 
+		if (command && !CanCommandPlayer(candidate)) continue;
 		OBJECT* object = &candidate->Object;
 		// O motor exclui o Hero de SelectCharacter. Para o proprio char use a
 		// colisao 3D real do modelo, sem caixa larga ao redor do personagem.
@@ -8795,10 +9001,10 @@ static int GetHoveredPlayerMobIndex()
 		int headX = 0, headY = 0, footX = 0, footY = 0;
 		Vector(object->Position[0], object->Position[1],
 			object->Position[2] + object->BoundingBoxMax[2] + 100.f, headPosition);
-		Projection(headPosition, &headX, &headY);
+		Projection2(headPosition, &headX, &headY);
 		Vector(object->Position[0], object->Position[1],
 			RequestTerrainHeight(object->Position[0], object->Position[1]) + 5.f, footPosition);
-		Projection(footPosition, &footX, &footY);
+		Projection2(footPosition, &footX, &footY);
 
 		const int top = headY - 18;
 		const int bottom = max(headY + 36, footY + 12);
@@ -8827,6 +9033,30 @@ static int GetHoveredPlayerMobIndex()
 	return cachedIndex;
 }
 
+int GetHoveredPlayerHeadIndex()
+{
+	if (MouseOnWindow)
+		return -1;
+
+	if (ChoosingPlayer() && SelectedCharacter >= 0 && SelectedCharacter < MAX_CHARACTERS_CLIENT &&
+		CanCommandPlayer(gmCharacters->GetCharacter(SelectedCharacter)))
+		return SelectedCharacter;
+
+	const auto hitsBody = [](CHARACTER* character)
+	{
+		if (!character || character->GetKind() != KIND_PLAYER || character->Dead != 0)
+			return false;
+		OBJECT* object = &character->Object;
+		return object->Live && object->Visible && object->Alpha > 0.f &&
+			CollisionDetectLineToOBB(MousePosition, MouseTarget, object->OBB);
+	};
+
+	if (SelectedCharacter >= 0 && SelectedCharacter < MAX_CHARACTERS_CLIENT &&
+		hitsBody(gmCharacters->GetCharacter(SelectedCharacter)))
+		return SelectedCharacter;
+	return hitsBody(Hero) ? gmCharacters->GetCharacterIndex(Hero) : -1;
+}
+
 static bool ShouldRenderPlayerMobHeadStatus(CHARACTER* pCharacter, int iCharIndex, int ScreenX, int ScreenY)
 {
 	if (pCharacter == NULL)
@@ -8844,6 +9074,9 @@ static bool ShouldRenderPlayerMobHeadStatus(CHARACTER* pCharacter, int iCharInde
 
 	if (bExibirSempre || bIsPartyMember)
 		return true;
+
+	if (bIsPlayer)
+		return GetHoveredPlayerHeadIndex() == iCharIndex;
 
 	bool bIsAttackTarget = (Hero != NULL && pCharacter != Hero &&
 		Hero->AttackTime > 0 && Hero->TargetCharacter == iCharIndex);
@@ -8931,12 +9164,30 @@ void RenderSDBar(int ScreenX, int ScreenY, float Width, float percent, bool scal
 	DisableAlphaBlend();
 	glColor3f(1.f, 1.f, 1.f);
 }
-void RenderHeadHPBar(int ScreenX, int ScreenY, float Width, float percent, bool bMonster, bool scale, float trailingPercent = -1.0f)
+// Look 2 frames have three border texels per side in a 128-wide texture.
+// RenderBitmap scales the width, so use the same units for both edges.
+struct HeadBarHorizontal
+{
+	float left;
+	float width;
+	float shine;
+
+	HeadBarHorizontal(int screenX, float frameWidth, float ratio, bool playerStatus, bool scale)
+	{
+		const bool fitFrame = playerStatus && gmProtect->LookAndFeel == 2;
+		const float inset = fitFrame ? frameWidth * (3.f / 128.f) : 2.f;
+		left = screenX + (fitFrame ? inset * g_fScreenRate_x : inset);
+		width = (frameWidth - 2.f * inset) * ratio;
+		shine = fitFrame && !scale ? width * g_fScreenRate_x : width;
+	}
+};
+
+void RenderHeadHPBar(int ScreenX, int ScreenY, float Width, float percent, bool bMonster, bool scale, float trailingPercent = -1.0f, bool playerStatus = false, bool shield = false)
 {
 	if (g_pOption != NULL)
 	{
-		if (bMonster && !g_pOption->GetShowMonsterHP()) return;
-		if (!bMonster && !g_pOption->GetShowPlayerHP()) return;
+		const bool showMonster = bMonster && !playerStatus;
+		if (showMonster ? !g_pOption->GetShowMonsterHP() : !g_pOption->GetShowPlayerHP()) return;
 	}
 
 	if (percent > 1.0f) percent = 1.0f;
@@ -8947,9 +9198,7 @@ void RenderHeadHPBar(int ScreenX, int ScreenY, float Width, float percent, bool 
 	if (IsTexturedHeadBarLook())
 	{
 		const float BarH = bMonster ? 5.0f : 7.0f;
-		const float InnerX = 2.0f;
 		const float InnerY = bMonster ? 1.0f : 2.0f;
-		const float InnerW = Width - 4.0f;
 		const float InnerH = bMonster ? 3.0f : (BarH - 4.0f);
 		// Evita uma fresta preta no ultimo segmento causada por pequenas
 		// diferencas de arredondamento entre o valor atual e o maximo.
@@ -8957,9 +9206,10 @@ void RenderHeadHPBar(int ScreenX, int ScreenY, float Width, float percent, bool 
 		// A vida real continua inalterada; o ajuste afeta somente o desenho quando
 		// o valor recebido esta praticamente cheio (95% ou mais).
 		const float visualPercent = (percent >= 0.95f) ? 1.0f : percent;
-		const float fillWidth = InnerW * visualPercent;
+		const HeadBarHorizontal fill(ScreenX, Width, visualPercent, playerStatus, scale);
 		const int frameImage = bMonster ? IMAGE_HEAD_MOB_HP : IMAGE_HEAD_PLAYER_HP;
-		const int fillImage = bMonster ? IMAGE_HEAD_MOB_HP_FILL : IMAGE_HEAD_PLAYER_HP_FILL;
+		const int fillImage = shield ? IMAGE_HEAD_PLAYER_SD_FILL :
+			((bMonster && !playerStatus) ? IMAGE_HEAD_MOB_HP_FILL : IMAGE_HEAD_PLAYER_HP_FILL);
 
 		// Alpha normal preserva o preto da moldura e as cores originais
 		// da textura. O blend aditivo deixava a barra lavada/transparente.
@@ -8967,18 +9217,18 @@ void RenderHeadHPBar(int ScreenX, int ScreenY, float Width, float percent, bool 
 		glColor4f(1.f, 1.f, 1.f, 1.f);
 		RenderBitmap(frameImage, ((float)ScreenX / g_fScreenRate_x), ((float)ScreenY / g_fScreenRate_y),
 			Width, BarH, 0.0f, 0.0f, 1.0f, 1.0f, true, true, 0.0f);
-		if (fillWidth > 0.0f)
+		if (fill.width > 0.0f)
 		{
 			// A textura PlayerFill instalada no cliente ja possui o mesmo desenho
 			// classico em verde; mobs continuam usando sua textura original.
-			RenderBitmap(fillImage, (((float)ScreenX + InnerX) / g_fScreenRate_x),
-				(((float)ScreenY + InnerY) / g_fScreenRate_y), fillWidth, InnerH,
+			RenderBitmap(fillImage, (fill.left / g_fScreenRate_x),
+				(((float)ScreenY + InnerY) / g_fScreenRate_y), fill.width, InnerH,
 				0.0f, 0.0f, visualPercent, 1.0f, true, true, 0.0f);
 			// Brilho discreto no topo melhora a leitura sem alterar a altura
 			// ou a posição da barra original.
 			EnableAlphaBlend();
 			glColor4f(1.0f, 1.0f, 1.0f, bMonster ? 0.22f : 0.30f);
-			RenderColor(((float)ScreenX + InnerX), ((float)ScreenY + InnerY), fillWidth, 1.0f, 0.0, 0, scale);
+			RenderColor(fill.left, ((float)ScreenY + InnerY), fill.shine, 1.0f, 0.0, 0, scale);
 			EndRenderColor();
 			glColor4f(1.f, 1.f, 1.f, 1.f);
 		}
@@ -8986,8 +9236,8 @@ void RenderHeadHPBar(int ScreenX, int ScreenY, float Width, float percent, bool 
 		{
 			// O amarelo representa somente a vida perdida: comeca no fim do HP
 			// vermelho e termina na posicao anterior, sem cobrir a vida atual.
-			const float trailX = ((float)ScreenX + InnerX) + fillWidth;
-			const float trailWidth = InnerW * (trailingPercent - percent);
+			const float trailX = fill.left + fill.width;
+			const float trailWidth = (Width - 4.0f) * (trailingPercent - percent);
 			EnableAlphaBlend();
 			glColor4f(1.0f, 0.65f, 0.0f, 1.0f);
 			RenderColor(trailX, ((float)ScreenY + InnerY),
@@ -9001,7 +9251,10 @@ void RenderHeadHPBar(int ScreenX, int ScreenY, float Width, float percent, bool 
 		return;
 	}
 
-	RenderHPBar(ScreenX, ScreenY, Width, percent, scale);
+	if (shield)
+		RenderSDBar(ScreenX, ScreenY, Width, percent, scale);
+	else
+		RenderHPBar(ScreenX, ScreenY, Width, percent, scale);
 }
 
 void RenderHeadSDBar(int ScreenX, int ScreenY, float Width, float percent, bool scale)
@@ -9012,24 +9265,23 @@ void RenderHeadSDBar(int ScreenX, int ScreenY, float Width, float percent, bool 
 	if (IsTexturedHeadBarLook())
 	{
 		const float BarH = 7.0f;
-		const float InnerW = Width - 4.0f;
 		// O SD segue o mesmo acabamento visual do HP: a partir de 95%,
 		// fecha completamente o ultimo segmento da textura.
 		const float visualPercent = (percent >= 0.95f) ? 1.0f : percent;
-		const float fillWidth = InnerW * visualPercent;
+		const HeadBarHorizontal fill(ScreenX, Width, visualPercent, true, scale);
 
 		EnableAlphaTest(false);
 		glColor4f(1.f, 1.f, 1.f, 1.f);
 		RenderBitmap(IMAGE_HEAD_PLAYER_SD, ((float)ScreenX / g_fScreenRate_x), ((float)ScreenY / g_fScreenRate_y),
 			Width, BarH, 0.0f, 0.0f, 1.0f, 1.0f, true, true, 0.0f);
-		if (fillWidth > 0.0f)
+		if (fill.width > 0.0f)
 		{
-			RenderBitmap(IMAGE_HEAD_PLAYER_SD_FILL, (((float)ScreenX + 2.0f) / g_fScreenRate_x),
-				(((float)ScreenY + 2.0f) / g_fScreenRate_y), fillWidth, BarH - 4.0f,
+			RenderBitmap(IMAGE_HEAD_PLAYER_SD_FILL, (fill.left / g_fScreenRate_x),
+				(((float)ScreenY + 2.0f) / g_fScreenRate_y), fill.width, BarH - 4.0f,
 				0.0f, 0.0f, visualPercent, 1.0f, true, true, 0.0f);
 			EnableAlphaBlend();
 			glColor4f(1.0f, 1.0f, 1.0f, 0.28f);
-			RenderColor((float)ScreenX + 2.0f, (float)ScreenY + 2.0f, fillWidth, 1.0f, 0.0, 0, scale);
+			RenderColor(fill.left, (float)ScreenY + 2.0f, fill.shine, 1.0f, 0.0, 0, scale);
 			EndRenderColor();
 			glColor4f(1.f, 1.f, 1.f, 1.f);
 		}
@@ -9060,6 +9312,8 @@ static void FormatCompactHealth(char* output, size_t capacity, float value)
 	output[written] = '\0';
 }
 
+HFONT GetWorldHeadLabelFont(bool guild);
+
 static HFONT GetHeadStatusFont()
 {
 	// Fonte usada pelo nome/nivel e pelos valores da barra completa do Look 0.
@@ -9088,6 +9342,125 @@ static void RenderStatusHPImage(int image, float x, float y, float width, float 
 		0.f, 0.f, 151.f / texture->Width, 12.f / texture->Height,
 		true, true, 0.f);
 	glColor4f(1.f, 1.f, 1.f, 1.f);
+}
+
+bool UsesIllustratedPlayerHeadStatus()
+{
+	const int look = gmProtect->LookAndFeel;
+	return look == 0 || look == 3 || look == 4;
+}
+
+static void RenderIllustratedStatusMeter(float x, float y, float width, float height, float ratio, int image)
+{
+	const auto& frame = Bitmaps[IMAGE_ILLUSTRATED_HEAD_FRAME];
+	const auto& fill = Bitmaps[image];
+	RenderBitmap(IMAGE_ILLUSTRATED_HEAD_FRAME, x, y, width, height, 0.f, 0.f,
+		frame.output_width / frame.Width, frame.output_height / frame.Height);
+	ratio = (std::max)(0.f, (std::min)(ratio, 1.f));
+	if (ratio > 0.f)
+	{
+		RenderBitmap(image, x + 1.f, y + 1.f, (width - 2.f) * ratio, height - 2.f, 0.f, 0.f,
+			fill.output_width / fill.Width * ratio, fill.output_height / fill.Height);
+	}
+}
+
+static void RenderPrismStatusValue(float centerX, int screenY, float height, float value, float maxValue, float ratio)
+{
+	char label[16];
+	if (maxValue <= 0.f)
+		sprintf_s(label, "%.0f%%", (std::max)(0.f, (std::min)(ratio, 1.f)) * 100.f);
+	else if (value >= 1000000.f)
+		sprintf_s(label, "%.1fM", value / 1000000.f);
+	else if (value >= 10000.f)
+		sprintf_s(label, "%.1fk", value / 1000.f);
+	else
+		sprintf_s(label, "%.0f", value);
+
+	const int x = static_cast<int>(centerX / g_fScreenRate_x + 0.5f);
+	const int y = static_cast<int>(screenY / g_fScreenRate_y);
+	const int textHeight = static_cast<int>(height / g_fScreenRate_y + 0.5f);
+	g_pRenderText->SetTextColor(0, 0, 0, 255);
+	g_pRenderText->RenderText(x + 1, y + 1, label, 0, textHeight, RT3_WRITE_CENTER);
+	g_pRenderText->SetTextColor(255, 255, 255, 255);
+	g_pRenderText->RenderText(x, y, label, 0, textHeight, RT3_WRITE_CENTER);
+}
+
+static void RenderClassicPlayerStatus(const CHARACTER* character, int screenX, int screenY, float hp, float sd)
+{
+	if ((g_pOption && !g_pOption->GetShowPlayerHP()) || g_fScreenRate_x <= 0.f || g_fScreenRate_y <= 0.f)
+		return;
+
+	if (UsesIllustratedPlayerHeadStatus() && Bitmaps[IMAGE_ILLUSTRATED_HEAD_FRAME].Width > 0.f &&
+		Bitmaps[IMAGE_ILLUSTRATED_HEAD_HP].Width > 0.f && Bitmaps[IMAGE_ILLUSTRATED_HEAD_SD].Width > 0.f)
+	{
+		const float width = PlayerHeadStatusWidth + 8.f;
+		const float height = (std::max)(9.f, 11.f / g_fScreenRate_y);
+		const float left = screenX / g_fScreenRate_x - width * 0.5f;
+		const float top = screenY / g_fScreenRate_y;
+		const int shieldY = screenY + static_cast<int>((height + 1.f) * g_fScreenRate_y + 0.5f);
+		EnableAlphaTest(false);
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+		RenderIllustratedStatusMeter(left, top, width, height, hp, IMAGE_ILLUSTRATED_HEAD_HP);
+		RenderIllustratedStatusMeter(left, shieldY / g_fScreenRate_y, width, height, sd, IMAGE_ILLUSTRATED_HEAD_SD);
+
+		if (g_pRenderText != NULL)
+		{
+			float life = 0.f, maxLife = 0.f, shield = 0.f, maxShield = 0.f;
+			const auto& bar = character->Look4HealthBar;
+			if (character == Hero && CharacterAttribute != NULL)
+			{
+				life = static_cast<float>(CharacterAttribute->Life);
+				maxLife = static_cast<float>(CharacterAttribute->LifeMax);
+				shield = static_cast<float>(CharacterAttribute->Shield);
+				maxShield = static_cast<float>(CharacterAttribute->ShieldMax);
+			}
+			else if (bar.Index == character->Key && bar.Type == KIND_PLAYER)
+			{
+				life = bar.Life;
+				maxLife = bar.MaxLife;
+				shield = bar.SD;
+				maxShield = bar.MaxSD;
+			}
+
+			static HFONT valueFont = CreateFontA(10, 0, 0, 0, FW_BOLD, 0, 0, 0,
+				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+				NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Arial");
+			g_pRenderText->SetFont(valueFont != NULL ? valueFont : g_hFont);
+			g_pRenderText->SetBgColor(0, 0, 0, 0);
+			RenderPrismStatusValue(screenX, screenY, height * g_fScreenRate_y, life, maxLife, hp);
+			RenderPrismStatusValue(screenX, shieldY, height * g_fScreenRate_y, shield, maxShield, sd);
+			g_pRenderText->SetFont(g_hFont);
+		}
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+		return;
+	}
+
+	const bool textured = IsTexturedHeadBarLook();
+	const int left = screenX - static_cast<int>(GetPlayerHeadStatusWidthPixels() * 0.5f + 0.5f);
+	const int rowHeight = textured ? static_cast<int>(5.f * g_fScreenRate_y + 0.5f) : 6;
+
+	RenderHeadHPBar(left, screenY, PlayerHeadStatusWidth, hp, true, false, -1.f, true);
+	RenderHeadSDBar(left, screenY + rowHeight, PlayerHeadStatusWidth, sd, !textured);
+
+	static const bool trace = GetPrivateProfileIntA("Renderer", "HeadStatusTrace", 0, ".\\config.ini") != 0;
+	if (trace && character != Hero)
+	{
+		static DWORD lastTrace = 0;
+		const DWORD now = GetTickCount();
+		if (lastTrace == 0 || now - lastTrace >= 2000)
+		{
+			lastTrace = now;
+			const auto& bar = character->Look4HealthBar;
+			if (FILE* log = fopen("HeadStatusTrace.log", "a"))
+			{
+				fprintf(log, "Look=%d character=%s kind=%d key=%d packetKey=%d type=%d SD=%.0f/%.0f rendered=%.3f texture=%.0fx%.0f\n",
+					gmProtect->LookAndFeel, character->ID, character->Object.Kind, character->Key,
+					bar.Index, bar.Type, bar.SD, bar.MaxSD, sd,
+					(double)Bitmaps[IMAGE_HEAD_PLAYER_SD_FILL].Width, (double)Bitmaps[IMAGE_HEAD_PLAYER_SD_FILL].Height);
+				fclose(log);
+			}
+		}
+	}
 }
 
 static void RenderFullLookHPBars()
@@ -9168,8 +9541,7 @@ static void RenderFullLookHPBars()
 		int screenX = 0, screenY = 0;
 		// Usa exatamente a mesma ancora 3D usada pelo nome do personagem.
 		// Isso impede HP/nome de se cruzarem ao mudar camera, zoom ou resolucao.
-		character->UpdatePosition(i, screenX, screenY);
-		screenY += 6;
+		GetHeadStatusAnchor(character, i, screenX, screenY);
 		if (screenX < 0 || screenY < 0 || screenX >= WindowWidth || screenY >= WindowHeight)
 			continue;
 		// Respeita ExibirSempre/ExibirSoParty do MainInfo tambem no Look 4.
@@ -9199,7 +9571,14 @@ static void RenderFullLookHPBars()
 			if(showName && showLevel && level>0) sprintf_s(title,sizeof(title),"%s Lv %d",character->ID,(int)level);
 			else if(showName) sprintf_s(title,sizeof(title),"%s",character->ID);
 			else if(showLevel && level>0) sprintf_s(title,sizeof(title),"Lv %d",(int)level);
-			if(title[0]) { g_pRenderText->SetTextColor(GetMonsterHeadBarNameColor(character)); g_pRenderText->RenderText((int)x-10,(int)y-10,title,(int)width+26,0,RT3_SORT_CENTER); }
+			if (title[0])
+			{
+				g_pRenderText->SetTextColor(GetMonsterHeadBarNameColor(character));
+				g_pRenderText->SetFont(GetWorldHeadLabelFont(false));
+				g_pRenderText->RenderText(static_cast<int>(anchorX), static_cast<int>(y) - 11,
+					title, 0, 11, RT3_WRITE_CENTER);
+				g_pRenderText->SetFont(hpFont);
+			}
 			char hpText[32];
 			FormatCompactHealth(hpText, sizeof(hpText), hp);
 			g_pRenderText->RenderText((int)x, (int)y,
@@ -9207,22 +9586,7 @@ static void RenderFullLookHPBars()
 		}
 		else
 		{
-			RenderStatusHPImage(35620, x + 1.f, y + 1.f, width / 2.f, height);
-			RenderStatusHPImage(35620, x + 1.f + width / 2.f, y + 1.f, width / 2.f, height);
-			if (hpRatio > 0.f)
-				RenderStatusHPImage(35623, x + 2.f, y + 3.f,
-					(width / 2.f) * hpRatio, height - 4.f);
-			if (sdRatio > 0.f)
-				RenderStatusHPImage(35622, x + 2.f + width / 2.f, y + 3.f,
-					fmaxf(0.f, (width / 2.f) * sdRatio - 1.f), height - 4.f);
-			char hpText[32], sdText[32];
-			FormatCompactHealth(hpText, sizeof(hpText), hp);
-			FormatCompactHealth(sdText, sizeof(sdText), sd);
-			g_pRenderText->SetTextColor(255, 255, 255, 255);
-			g_pRenderText->RenderText((int)(x + 1.f), (int)(y + 1.5f),
-				hpText, (int)(width / 2.f), 0, RT3_SORT_CENTER);
-			g_pRenderText->RenderText((int)(x + 1.f + width / 2.f), (int)(y + 1.5f),
-				sdText, (int)(width / 2.f), 0, RT3_SORT_CENTER);
+			RenderClassicPlayerStatus(character, screenX, screenY, hpRatio, sdRatio);
 		}
 	}
 	g_pRenderText->SetFont(g_hFont);
@@ -9234,7 +9598,7 @@ static void RenderFullLookHPBars()
 
 void RenderPartyHP()
 {
-	if (gmProtect != NULL && (gmProtect->LookAndFeel == 0 || gmProtect->LookAndFeel == 4))
+	if (gmProtect != NULL && !gmProtect->m_RenderCharacterName && (gmProtect->LookAndFeel == 0 || gmProtect->LookAndFeel == 4))
 	{
 		RenderFullLookHPBars();
 		return;
@@ -9301,16 +9665,40 @@ void RenderPartyHP()
 		{
 			int ScreenX = 0, ScreenY = 0;
 			int iCharIndex = gmCharacters->GetCharacterIndex(pCharacter);
-			pCharacter->UpdatePosition(iCharIndex, ScreenX, ScreenY);
-			ScreenY += IsTexturedHeadBarLook() ? 6 : 0;
+			GetHeadStatusAnchor(pCharacter, iCharIndex, ScreenX, ScreenY);
 			if (!ShouldRenderPlayerMobHeadStatus(pCharacter, iCharIndex, ScreenX, ScreenY))
 			{
 				continue;
 			}
 
+			if (o->Kind == KIND_PLAYER)
+			{
+				float life = pCharacter->GetPercenteLife();
+				float shield = pCharacter->GetPercenteShield();
+				if (life > 1.f) life /= 100.f;
+				if (shield > 1.f) shield /= 100.f;
+				if (pCharacter == Hero && CharacterAttribute)
+				{
+					const float maxLife = static_cast<float>(CharacterAttribute->LifeMax);
+					const float maxShield = static_cast<float>(CharacterAttribute->ShieldMax);
+					if (maxLife > 0.f)
+						life = static_cast<float>(CharacterAttribute->Life) / maxLife;
+					shield = maxShield > 0.f ? static_cast<float>(CharacterAttribute->Shield) / maxShield : 0.f;
+				}
+				else
+				{
+					const auto& bar = pCharacter->Look4HealthBar;
+					if (bar.Index == pCharacter->Key && bar.Type == KIND_PLAYER && bar.MaxSD > 0.f)
+						shield = bar.SD / bar.MaxSD;
+				}
+				RenderClassicPlayerStatus(pCharacter, ScreenX, ScreenY, life, shield);
+				continue;
+			}
+
 			// A barra usa sempre a mesma ancora da HeadChat, independentemente
 			// de o nome estar visivel. O nome permanece acima e a barra abaixo.
-			if (true)
+			// Look 2 uses its own monster HP textures regardless of the player names option.
+			if (gmProtect->LookAndFeel == 2 || gmProtect->m_RenderCharacterName == 0)
 			{
 				// Mantem a barra dos monstros compacta; a largura dos jogadores nao muda.
 				float NovaLargura = (pCharacter->GetKind() == KIND_MONSTER) ? 60.0f : 40.0f;
@@ -9326,8 +9714,17 @@ void RenderPartyHP()
 				int PosicaoX = ScreenX - (int)(halfWidthInScreenPixels + 0.5f);
 
 				// Normaliza a vida para 0.0 - 1.0, independente do range retornado
-				float lifePercent = pCharacter->GetPercenteLife();
-				if (lifePercent > 1.0f) lifePercent /= 100.0f;
+				const auto& status = pCharacter->Look4HealthBar;
+				const bool hasMonsterStatus = pCharacter->GetKind() == KIND_MONSTER &&
+					status.Index == pCharacter->Key && status.Type == KIND_MONSTER && status.MaxLife > 0.f;
+				const int headLevel = hasMonsterStatus && status.Level > 0 ? status.Level : pCharacter->MonsterLevel;
+				const bool hasLife = hasMonsterStatus || pCharacter->m_LifeMax > 0;
+				float lifePercent = 0.f;
+				if (hasMonsterStatus)
+					lifePercent = status.Life / status.MaxLife;
+				else if (hasLife)
+					lifePercent = static_cast<float>(pCharacter->m_LifeCur) / pCharacter->m_LifeMax;
+				lifePercent = (std::max)(0.f, (std::min)(1.f, lifePercent));
 
 				float trailingLife = lifePercent;
 				if (pCharacter->GetKind() == KIND_MONSTER)
@@ -9381,8 +9778,9 @@ void RenderPartyHP()
 					trailingLife = trail.TrailLife;
 				}
 
-				RenderHeadHPBar(PosicaoX, ScreenY, NovaLargura, lifePercent,
-					(pCharacter->GetKind() == KIND_MONSTER), false, trailingLife);
+				if (hasLife)
+					RenderHeadHPBar(PosicaoX, ScreenY, NovaLargura, lifePercent,
+						(pCharacter->GetKind() == KIND_MONSTER), false, trailingLife);
 
 				if (pCharacter->GetKind() == KIND_MONSTER)
 				{
@@ -9391,7 +9789,7 @@ void RenderPartyHP()
 					const char* monsterName = pCharacter->ID;
 
 					sprintf_s(monsterNameLabel, sizeof(monsterNameLabel), "%s", monsterName);
-					sprintf_s(monsterLevelLabel, sizeof(monsterLevelLabel), "Lv. %d", pCharacter->MonsterLevel);
+					sprintf_s(monsterLevelLabel, sizeof(monsterLevelLabel), "Lv. %d", headLevel);
 
 					const int barCenterX = (int)(PosicaoX / g_fScreenRate_x + (NovaLargura * 0.5f));
 					const int nameY = (int)(ScreenY / g_fScreenRate_y) - 19;
@@ -9404,24 +9802,18 @@ void RenderPartyHP()
 					g_pRenderText->SetFont(GetHeadStatusFont());
 					g_pRenderText->SetTextColor(GetMonsterHeadBarNameColor(pCharacter));
 					g_pRenderText->SetBgColor(0, 0, 0, 0);
+					const ThinTextOutline monsterOutline(true);
 					if (g_pOption == NULL || g_pOption->IsMonsterHPNameEnabled())
+					{
+						g_pRenderText->SetFont(GetWorldHeadLabelFont(false));
 						g_pRenderText->RenderText(barCenterX, nameY, monsterNameLabel, 0, 12, RT3_WRITE_CENTER);
-					if (g_pOption == NULL || g_pOption->IsMonsterHPLevelEnabled())
+						g_pRenderText->SetFont(GetHeadStatusFont());
+					}
+					if (headLevel > 0 && headLevel <= 1000 && (g_pOption == NULL || g_pOption->IsMonsterHPLevelEnabled()))
 						g_pRenderText->RenderText(barCenterX, levelY, monsterLevelLabel, 0, 12, RT3_WRITE_CENTER);
 					g_pRenderText->SetFont(g_hFont);
 				}
 
-				if (pCharacter->GetKind() == KIND_PLAYER)
-				{
-					float shieldPercent = pCharacter->GetPercenteShield();
-					// O viewport antigo nao envia SD dos outros jogadores. Nesse caso,
-					// preserva o visual classico preenchido usando a imagem SDFill.
-					if (pCharacter->m_ShieldMax == 0)
-					{
-						shieldPercent = 1.0f;
-					}
-					RenderHeadSDBar(PosicaoX, ScreenY + 7, NovaLargura, shieldPercent, false);
-				}
 
 				// Nos Looks classicos a textura segmentada ja mostra visualmente
 				// a vida. O texto sobre ela causava a aparencia de duas barras.

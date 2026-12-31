@@ -76,6 +76,7 @@ void main() {
         const char* fragment = R"GLSL(#version 120
 uniform sampler2D sceneColor;
 uniform sampler2D sceneDepth;
+uniform sampler2D shoreMask;uniform int shoreEnabled;
 uniform vec3 camera;
 uniform vec4 viewport;
 uniform float seconds;
@@ -95,6 +96,7 @@ vec2 projectUV(vec3 point) {
 }
 void main() {
     float opacity = coverage;
+    if(shoreEnabled!=0 && patch.z<.5)opacity*=smoothstep(.52,.86,texture2D(shoreMask,position.xy/25600.0).r);
     if (patch.z > 0.5) {
         float edge = length(patch.xy);
         edge += 0.16 * sin(position.x * 0.043 + position.y * 0.027) * sin(position.y * 0.061 - position.x * 0.019);
@@ -120,7 +122,7 @@ void main() {
         vec2 delta = position.xy - ripples[r].xy;
         float distance = length(delta);
         float age = ripples[r].z;
-        float ring = distance - age * 90.0;
+        float ring = distance - age * 72.0;
         if (abs(ring) < 22.0 && distance > 0.01) {
             float envelope = (1.0 - abs(ring) / 22.0) * max(0.0, 1.0 - age / 1.35);
             slope += delta / distance * sin(ring * 0.22) * envelope * ripples[r].w;
@@ -178,7 +180,14 @@ void main() {
     float facing = clamp(dot(normal, view), 0.0, 1.0);
     // Restore river reflection strength; thin puddles retain subtle Fresnel.
     float reflectance = 0.08 + 0.82 * pow(1.0 - facing, 3.0);
-    if (patch.z > 0.5) reflectance = 0.0204 + 0.9796 * pow(1.0 - facing, 5.0);
+    if (patch.z > 0.5) reflectance = 0.06 + 0.74 * pow(1.0 - facing, 4.0);
+    // The base water pass leaves depth available for submerged bodies.
+    // The late surface pass now attenuates/refracts their captured color.
+    if (patch.z < 0.5) {
+        float thickness=max(0.0,viewDepth(texture2D(sceneDepth,uv).r)+origin.z);
+        float absorption=1.0-exp(-min(thickness,600.0)*.003);
+        base=mix(base*vec3(.80,.93,.95),vec3(.045,.20,.22),absorption*.55);
+    }
     vec3 result = mix(base, hitColor, confidence * reflectance);
     if (patch.z > 0.5) result = mix(base, mix(skyColor * 0.65, hitColor, confidence), reflectance);
     gl_FragColor = vec4(result, clamp(opacity, 0.0, 1.0));
@@ -271,6 +280,11 @@ void main() {
         glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadMatrixf(s.projection);
         glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadMatrixf(s.model);
         glUseProgram(s.program);
+        const auto& shore=LorenciaWaterMaterial::Shore();
+        GLint shoreBinding=0;glActiveTexture(GL_TEXTURE2);glGetIntegerv(GL_TEXTURE_BINDING_2D,&shoreBinding);
+        glBindTexture(GL_TEXTURE_2D,shore.mask);glUniform1i(glGetUniformLocation(s.program,"shoreMask"),2);
+        glUniform1i(glGetUniformLocation(s.program,"shoreEnabled"),shore.enabled&&shore.mask?1:0);
+
         glUniform1i(s.colorSampler, 0); glUniform1i(s.depthSampler, 1);
         glUniform1f(s.seconds, seconds); glUniform3fv(s.camera, 1, camera);
         const float fallbackSky[3] = {0.12f, 0.22f, 0.30f};
@@ -291,6 +305,7 @@ void main() {
         glTexCoordPointer(4, GL_FLOAT, sizeof(Vertex), &s.vertices[0].coverage);
         glDrawArrays(GL_TRIANGLES, 0, count);
         glUseProgram(previousProgram);
+        glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,shoreBinding);
         glMatrixMode(GL_MODELVIEW); glPopMatrix();
         glMatrixMode(GL_PROJECTION); glPopMatrix();
         glMatrixMode(matrixMode);

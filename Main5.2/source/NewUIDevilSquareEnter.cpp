@@ -129,12 +129,12 @@ void CNewUIDevilSquareEnter::SetPos(int x, int y)
 {
 	m_Pos.x = x;
 	m_Pos.y = y;
-	m_EnterUITextPos.x = m_Pos.x + 3;
+	m_EnterUITextPos.x = m_Pos.x + 6;
 	m_EnterUITextPos.y = m_Pos.y + 45;
 
-	int addx = (ENTERDS_BASE_WINDOW_WIDTH - 190) / 2.f;
+	int addx = (ENTERDS_BASE_WINDOW_WIDTH - 180) / 2;
 
-	SetBtnPos(m_Pos.x + 6 + addx, m_Pos.y + 155);
+	SetBtnPos(m_Pos.x + addx, m_Pos.y + 155);
 
 	m_BtnExit.ChangeButtonInfo(m_Pos.x + 13, m_Pos.y + 392, 36, 29);
 
@@ -328,25 +328,28 @@ int CNewUIDevilSquareEnter::CheckLimitLV(int iIndex)
 	return iRet;
 }
 
+void RenderClassicEventDialog(float x, float y, float width, float height);
+
 void SEASON3B::CNewUIDevilSquareEnter::RenderFrame()
 {
-	SEASON3B::window_nomal((float)m_Pos.x, (float)m_Pos.y);
+	RenderClassicEventDialog(m_Pos.x, m_Pos.y, ENTERDS_BASE_WINDOW_WIDTH, ENTERDS_BASE_WINDOW_HEIGHT);
 }
 
 void SEASON3B::CNewUIDevilSquareEnter::RenderText()
 {
 	g_pRenderText->SetFont(g_hFontBold);
-	g_pRenderText->SetTextColor(0xFFFFFFFF);
+	g_pRenderText->SetTextColor(RGBA(239, 207, 139, 255));
 	g_pRenderText->SetBgColor(0x00000000);
 	g_pRenderText->RenderText(m_Pos.x + ENTERDS_BASE_WINDOW_WIDTH / 2.f, m_Pos.y + 12, GlobalText[39], 0, 0, RT3_WRITE_CENTER);
 	g_pRenderText->SetFont(g_hFont);
+	g_pRenderText->SetTextColor(RGBA(235, 229, 218, 255));
 
-	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y, GlobalText[670], ENTERDS_BASE_WINDOW_WIDTH, 0, RT3_SORT_CENTER);
-	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 15, GlobalText[671], ENTERDS_BASE_WINDOW_WIDTH, 0, RT3_SORT_CENTER);
-	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 30, GlobalText[672], ENTERDS_BASE_WINDOW_WIDTH, 0, RT3_SORT_CENTER);
-	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 45, GlobalText[673], ENTERDS_BASE_WINDOW_WIDTH, 0, RT3_SORT_CENTER);
-	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 60, GlobalText[674], ENTERDS_BASE_WINDOW_WIDTH, 0, RT3_SORT_CENTER);
-	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 75, GlobalText[675], ENTERDS_BASE_WINDOW_WIDTH, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y, GlobalText[670], ENTERDS_BASE_WINDOW_WIDTH - 12, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 15, GlobalText[671], ENTERDS_BASE_WINDOW_WIDTH - 12, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 30, GlobalText[672], ENTERDS_BASE_WINDOW_WIDTH - 12, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 45, GlobalText[673], ENTERDS_BASE_WINDOW_WIDTH - 12, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 60, GlobalText[674], ENTERDS_BASE_WINDOW_WIDTH - 12, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + 75, GlobalText[675], ENTERDS_BASE_WINDOW_WIDTH - 12, 0, RT3_SORT_CENTER);
 }
 
 void CNewUIDevilSquareEnter::OpenningProcess()

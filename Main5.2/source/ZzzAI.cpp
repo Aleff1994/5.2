@@ -6,6 +6,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "WorldVisualClock.h"
 #include "ZzzBMD.h"
 #include "ZzzInfomation.h"
 #include "ZzzObject.h"
@@ -866,7 +867,7 @@ void CalcFPS()
 
 	frame++;
 	frame2++;
-	WorldTime = (float)(timeGetTime());
+	WorldTime = WorldVisualTimeMs();
 	current = timeGetTime(); // found in winmm.
 
 	int    difTime = current - last;

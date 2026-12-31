@@ -9,6 +9,12 @@
 #include "wsclientinline.h"
 #include "ZzzInterface.h"
 #include "ZzzInventory.h"
+#include "CGMProtect.h"
+#include "GuildPng.h"
+#include <commdlg.h>
+#include <future>
+#include <thread>
+#pragma comment(lib, "comdlg32.lib")
 #include "Local.h"
 
 extern MARK_t		GuildMark[MAX_MARKS];
@@ -35,6 +41,229 @@ namespace
 		}
 		
 		return FALSE;
+	}
+
+	
+	using namespace SEASON3B;
+	bool UseGuildPng() { return gmProtect->LookAndFeel == 2; }
+
+	struct MarkEditor
+	{
+		BYTE last[64] = {};
+		bool canUndo = false;
+		bool drawing = false;
+		bool imported = false;
+		bool loading = false;
+		const char* status = "O jogo reduz o PNG para 8 x 8 px.";
+		void Remember()
+		{
+			memcpy(last, GuildMark[MARK_EDIT].Mark, 64);
+			canUndo = true;
+		}
+	} editor;
+
+	// Only the UI thread reads the current guild or changes its 8x8 mark.
+	struct PngSelection
+	{
+		BYTE pixels[64] = {};
+		GuildPng::Result result = GuildPng::Result::Invalid;
+		bool cancelled = false;
+	};
+
+	PngSelection PickGuildPng(HWND window)
+	{
+		PngSelection selected;
+		wchar_t path[MAX_PATH] = {};
+		wchar_t folder[MAX_PATH] = {};
+		const DWORD size = GetModuleFileNameW(nullptr, folder, MAX_PATH);
+		wchar_t* slash = size && size < MAX_PATH ? wcsrchr(folder, L'\\') : nullptr;
+		if (slash && slash - folder + 10 < MAX_PATH)
+			wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - folder), L"Brasoes");
+		else
+			folder[0] = 0;
+
+		OPENFILENAMEW dialog = {};
+		dialog.lStructSize = sizeof(dialog);
+		dialog.hwndOwner = window;
+		dialog.lpstrTitle = L"Escolher PNG da guild - recomendado 128 x 128 px";
+		dialog.lpstrFilter = L"Imagem PNG (*.png)\0*.png\0";
+		dialog.lpstrFile = path;
+		dialog.nMaxFile = MAX_PATH;
+		dialog.lpstrInitialDir = folder;
+		dialog.Flags = OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+			OFN_EXPLORER | OFN_HIDEREADONLY | OFN_DONTADDTORECENT;
+		// The game uses a software pointer. Keep the system arrow on this UI thread.
+		int changes = 0;
+		do { ++changes; } while (ShowCursor(TRUE) < 0);
+		SetCursor(LoadCursor(nullptr, IDC_ARROW));
+		const BOOL picked = GetOpenFileNameW(&dialog);
+		selected.cancelled = !picked && CommDlgExtendedError() == 0;
+		while (changes-- > 0) ShowCursor(FALSE);
+		if (picked) selected.result = GuildPng::Load(path, selected.pixels);
+		return selected;
+	}
+
+	void ApplyGuildPng(const PngSelection& selected)
+	{
+		if (selected.cancelled)
+		{
+			editor.status = "Imagem mantida.";
+			return;
+		}
+		switch (selected.result)
+		{
+		case GuildPng::Result::Ok:
+			editor.Remember();
+			memcpy(GuildMark[MARK_EDIT].Mark, selected.pixels, sizeof(selected.pixels));
+			editor.imported = true;
+			editor.status = "PNG aplicado. Confira na grade.";
+			break;
+		case GuildPng::Result::TooLarge: editor.status = "Limite de 4096 x 4096 px."; break;
+		case GuildPng::Result::Empty: editor.status = "PNG sem pixels visiveis."; break;
+		default: editor.status = "Erro ao abrir o PNG."; break;
+		}
+	}
+
+	// Releasing a promise's future never joins the worker when the editor closes.
+	std::future<PngSelection> selection;
+	bool PollGuildPng(HWND window)
+	{
+		if (!selection.valid())
+		{
+			if (MouseLButton) return true;
+			if (GetCapture() == window) ReleaseCapture();
+			try
+			{
+				std::packaged_task<PngSelection()> task([window]() {
+					const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+					if (FAILED(hr)) return PngSelection{};
+					struct ComSession { ~ComSession() { CoUninitialize(); } } session;
+					return PickGuildPng(window);
+				});
+				selection = task.get_future();
+				std::thread(std::move(task)).detach();
+				return true;
+			}
+			catch (...)
+			{
+				selection = {};
+				editor.loading = false;
+				editor.status = "Erro ao abrir o seletor.";
+				return true;
+			}
+		}
+		if (selection.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+			return true;
+		try { ApplyGuildPng(selection.get()); }
+		catch (...) { editor.status = "Erro ao ler a imagem."; }
+		editor.loading = editor.drawing = false;
+		MouseLButton = MouseLButtonPush = MouseLButtonPop = false;
+		MouseRButton = MouseRButtonPush = MouseRButtonPop = false;
+		return true;
+	}
+
+
+	struct MarkButton
+	{
+		int x, y, width;
+		const char* label;
+	};
+	const MarkButton markButtons[] = {
+		{14, 305, 79, "Desenhar"}, {97, 305, 79, "Abrir PNG"},
+		{14, 330, 79, "Desfazer"}, {97, 330, 79, "Limpar"}
+	};
+
+	bool UpdateMarkTools(int x, int y, HWND window)
+	{
+		if (editor.loading) return PollGuildPng(window);
+		if (!MouseLButton && !MouseRButton) editor.drawing = false;
+		if (MouseLButtonPush)
+		{
+			for (int i = 0; i < 4; ++i)
+			{
+				const MarkButton& b = markButtons[i];
+				if (!CheckMouseIn(x + b.x, y + b.y, b.width, 22)) continue;
+				MouseLButtonPush = false;
+				if ((i == 2 && !editor.canUndo) || (i == 3 && !IsGuildMark())) return true;
+				PlayBuffer(SOUND_CLICK01);
+				switch (i)
+				{
+				case 0:
+					editor.imported = false;
+					editor.status = "Direito apaga. Esquerdo pinta.";
+					if (SelectMarkColor == 0) SelectMarkColor = 6;
+					break;
+				case 1:
+					editor.loading = true;
+					editor.status = "Escolha um arquivo PNG...";
+					break;
+				case 2:
+					if (editor.canUndo)
+					{
+						memcpy(GuildMark[MARK_EDIT].Mark, editor.last, 64);
+						editor.canUndo = false;
+						editor.status = "Alteracao desfeita.";
+					}
+					break;
+				case 3:
+					if (IsGuildMark())
+					{
+						editor.Remember();
+						memset(GuildMark[MARK_EDIT].Mark, 0, 64);
+						editor.imported = false;
+						editor.status = "Grade limpa.";
+					}
+					break;
+				}
+				return true;
+			}
+		}
+		if ((MouseLButton || MouseRButton) && !editor.drawing && CheckMouseIn(x + 50, y + 100, 120, 120))
+		{
+			editor.Remember();
+			editor.drawing = true;
+			editor.imported = false;
+			editor.status = "Desenho manual - 8 x 8";
+		}
+		return false;
+	}
+
+	void RenderMarkTools(int x, int y)
+	{
+		const HFONT savedFont = g_pRenderText->GetFont();
+		const DWORD savedText = g_pRenderText->GetTextColor();
+		const DWORD savedBg = g_pRenderText->GetBgColor();
+		g_pRenderText->SetBgColor(0);
+		g_pRenderText->SetFont(g_hFont);
+		int hoverIndex = -1;
+		for (int i = 0; i < 4; ++i)
+		{
+			const MarkButton& b = markButtons[i];
+			const bool selected = (i == 0 && !editor.imported) || (i == 1 && editor.imported);
+			const bool hover = CheckMouseIn(x + b.x, y + b.y, b.width, 22);
+			if (hover) hoverIndex = i;
+			const bool disabled = editor.loading || (i == 2 && !editor.canUndo) || (i == 3 && !IsGuildMark());
+			const bool down = !disabled && hover && MouseLButton;
+			const int frame = down ? 2 : hover && !disabled ? 1 : 0;
+			const DWORD tint = disabled ? RGBA(145,145,145,255) : RGBA(255,255,255,255);
+			RenderImage(CNewUIGuildMakeWindow::IMAGE_GUILDMAKE_MAKEBUTTON,
+				x + b.x, y + b.y, b.width, 22, 0.5f/128.f, (29.f * frame + .5f)/128.f, 107.f/128.f, 28.f/128.f, tint);
+			if (selected && !disabled)
+				RenderGoldRect(x + b.x + 1, y + b.y + 1, b.width - 3, 19);
+			g_pRenderText->SetFont(g_hFontBold);
+			g_pRenderText->SetTextColor(disabled ? 148 : 255, disabled ? 144 : hover ? 252 : 219, disabled ? 138 : hover ? 216 : 145, 255);
+			const char* label = i == 1 && editor.loading ? "Abrindo..." : b.label;
+			g_pRenderText->RenderText(x + b.x, y + b.y + (down ? 1 : 0), label, b.width, 22, RT3_SORT_CENTER);
+		}
+		g_pRenderText->SetFont(g_hFont);
+		g_pRenderText->SetTextColor(233, 218, 180, 255);
+		const char* hint = editor.status;
+		if (!editor.loading && hoverIndex == 1)
+			hint = "PNG de ate 4096 x 4096 px.";
+		g_pRenderText->RenderText(x + 6, y + 356, hint, 178, 19, RT3_SORT_CENTER);
+		g_pRenderText->SetFont(savedFont);
+		g_pRenderText->SetTextColor(savedText);
+		g_pRenderText->SetBgColor(savedBg);
 	}
 
 	void UpdateEditGuildMark( int iPos_x, int iPos_y )
@@ -105,6 +334,13 @@ namespace
 		g_pRenderText->SetFont(g_hFont);
 		g_pRenderText->SetTextColor(230, 230, 230, 255);
 		g_pRenderText->SetBgColor(0, 0, 0, 0);
+		if (UseGuildPng())
+		{
+			g_pRenderText->SetTextColor(255, 221, 147, 255);
+			g_pRenderText->RenderText(iPos_x+43, iPos_y+228, "PNG ideal: 128 x 128 px", 137, 14, RT3_SORT_CENTER);
+			g_pRenderText->RenderText(iPos_x+43, iPos_y+241, "Prefira fundo transparente.", 137, 15, RT3_SORT_CENTER);
+			return;
+		}
 		g_pRenderText->RenderText(iPos_x+50, iPos_y+230, GlobalText[183]);
 		g_pRenderText->RenderText(iPos_x+50, iPos_y+245, GlobalText[184]);
 	}
@@ -247,6 +483,8 @@ float CNewUIGuildMakeWindow::GetLayerDepth()
 
 void CNewUIGuildMakeWindow::ClosingProcess()
 {
+	selection = {};
+	editor = MarkEditor();
 	ChangeWindowState(GUILDMAKE_INFO);
 	ChangeEditBox(UISTATE_HIDE);
 
@@ -280,6 +518,7 @@ bool CNewUIGuildMakeWindow::UpdateGMInfo()
 		SendRequestGuildMaster( TRUE );
 		ChangeWindowState(GUILDMAKE_MARK);
 		ChangeEditBox(UISTATE_NORMAL);
+		if (UseGuildPng() && !IsGuildMark()) SelectMarkColor = 6;
 		return true;
 	}
 
@@ -294,16 +533,18 @@ bool CNewUIGuildMakeWindow::UpdateGMInfo()
 
 bool CNewUIGuildMakeWindow::UpdateGMMark()
 {
+	if (UseGuildPng() && UpdateMarkTools(m_Pos.x, m_Pos.y, gwinhandle->GethWnd()))
+		return true;
 	m_EditBox->DoAction();
 
-	UpdateEditGuildMark( m_Pos.x, m_Pos.y );
+		UpdateEditGuildMark( m_Pos.x, m_Pos.y );
 
 	//button
 	m_Button[GUILDMAKEBUTTON_MARK_LNEXT].SetPos(m_Pos.x+15, m_Pos.y+379);
-	m_Button[GUILDMAKEBUTTON_MARK_LNEXT].ChangeText(GlobalText[1306]);
+	m_Button[GUILDMAKEBUTTON_MARK_LNEXT].ChangeText(UseGuildPng() ? "Voltar" : GlobalText[1306]);
 
 	m_Button[GUILDMAKEBUTTON_MARK_RNEXT].SetPos(m_Pos.x+110, m_Pos.y+379);
-	m_Button[GUILDMAKEBUTTON_MARK_RNEXT].ChangeText(GlobalText[1305]);
+	m_Button[GUILDMAKEBUTTON_MARK_RNEXT].ChangeText(UseGuildPng() ? "Continuar" : GlobalText[1305]);
 
 	if( m_Button[GUILDMAKEBUTTON_MARK_LNEXT].UpdateMouseEvent() )
 	{
@@ -357,6 +598,7 @@ bool CNewUIGuildMakeWindow::UpdateGMResultInfo()
 	{
 		ChangeWindowState(GUILDMAKE_MARK);
 		ChangeEditBox(UISTATE_NORMAL);
+		if (UseGuildPng() && !IsGuildMark()) SelectMarkColor = 6;
 		return true;
 	}
 
@@ -406,6 +648,7 @@ void CNewUIGuildMakeWindow::RenderGMMark()
 	RenderGoldRect( m_Pos.x+45, m_Pos.y+95, 130.f, 130.f );
 	CreateGuildMark( MARK_EDIT );
 	RenderEditGuildMark( m_Pos.x, m_Pos.y );
+	if (UseGuildPng()) RenderMarkTools(m_Pos.x, m_Pos.y);
 
 	m_Button[GUILDMAKEBUTTON_MARK_LNEXT].Render();
 	m_Button[GUILDMAKEBUTTON_MARK_RNEXT].Render();
@@ -413,9 +656,16 @@ void CNewUIGuildMakeWindow::RenderGMMark()
 
 void CNewUIGuildMakeWindow::RenderGMResultInfo()
 {
-	RenderGoldRect( m_Pos.x+72, m_Pos.y+70, 53.f, 53.f );
-	CreateGuildMark( MARK_EDIT );
-	RenderBitmap( BITMAP_GUILD, m_Pos.x+72, m_Pos.y+74, 48, 48 );
+	const float markSize = 48.f;
+	const float frameSize = 54.f;
+	const float frameX = m_Pos.x + (190.f - frameSize) * 0.5f;
+	const float frameY = m_Pos.y + 70.f;
+	const float inset = (frameSize - markSize) * 0.5f;
+
+	CreateGuildMark(MARK_EDIT);
+	glColor4f(1.f, 1.f, 1.f, 1.f);
+	RenderBitmap(BITMAP_GUILD, frameX + inset, frameY + inset, markSize, markSize);
+	RenderGoldRect(frameX, frameY, frameSize, frameSize);
 
 	char Text[100];
 	memset(&Text, 0, sizeof(char)*100);

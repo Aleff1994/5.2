@@ -4,6 +4,9 @@
 #include "stdafx.h"
 #include "../../Utilities/ExcellentRankStyle.h"
 #include "../../Utilities/TooltipGeometry.h"
+#include "Look2ItemCard.h"
+#include "GroundItemLabel.h"
+#include "GroundItemContrast.h"
 #include "CGMProtect.h"
 #include "UIManager.h"
 #include "ZzzOpenglUtil.h"
@@ -424,22 +427,14 @@ void HookColorOldFont(int TextColor)
 	}
 }
 
-void HookColorFont(int TextColor)
+static DWORD ItemPaletteRGBA(int TextColor)
 {
-    unsigned rankR=0,rankG=0,rankB=0;
-    if(ExcellentRankStyle::ResolveRGB(TextColor,rankR,rankG,rankB)) {
-        g_pRenderText->SetBgColor(0);
-        g_pRenderText->SetTextColor(0xFFFFFFFF);
-        glColor3ub(static_cast<BYTE>(rankR),static_cast<BYTE>(rankG),static_cast<BYTE>(rankB));
-        return;
-    }
-	DWORD HexColor;
+    unsigned r = 0, g = 0, b = 0;
+    if (ExcellentRankStyle::ResolveRGB(TextColor,r,g,b))
+        return (r << 24) | (g << 16) | (b << 8) | 0xffu;
 
-	g_pRenderText->SetBgColor(0);
-
-	g_pRenderText->SetTextColor(0xFFFFFFFF);
-
-	switch (TextColor)
+    DWORD HexColor;
+    switch (TextColor)
 	{
 	case 0:
 		HexColor = 0xFFFFFFFF;
@@ -512,7 +507,14 @@ void HookColorFont(int TextColor)
 		break;
 	}
 
-	HexToDWORD(HexColor);
+    return HexColor;
+}
+
+void HookColorFont(int TextColor)
+{
+    g_pRenderText->SetBgColor(0);
+    g_pRenderText->SetTextColor(0xFFFFFFFF);
+    HexToDWORD(ItemPaletteRGBA(TextColor));
 }
 
 namespace {
@@ -570,21 +572,10 @@ void RenderTooltipNeon(float x,float y,float w,float h) {
 }
 }
 
-void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSort, int iRenderPoint, BOOL bUseBG, bool bRender3d)
+static void RenderSS18OriginalTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSort, int iRenderPoint, BOOL bUseBG, bool bRender3d)
 {
-    TextNum=TextNum<0?0:TextNum>90?90:TextNum;
-    if(g_pNewItemTooltip&&g_pNewItemTooltip->IsRichTooltip())bRender3d=true;
-    HFONT normalFont=g_hFont,boldFont=g_hFontBold;
-    LOGFONTA baseFont={};GetObjectA(g_hFont,sizeof(baseFont),&baseFont);
-    int fontPixels=baseFont.lfHeight<0?-baseFont.lfHeight:baseFont.lfHeight;
-    if(fontPixels<2)fontPixels=12;
-    float fscale = 0.0;
- const bool richTooltip=bRender3d && g_pNewItemTooltip->IsRichTooltip();
-    if(richTooltip) {
-        fontPixels=(std::max)(fontPixels,(int)(12.0f*(std::min)(1.35f,(std::max)(1.0f,g_fScreenRate_y))));
-        normalFont=TooltipSizedFont(g_hFont,fontPixels);boldFont=TooltipSizedFont(g_hFontBold,fontPixels);
-    }
- const bool besideInventory=g_pNewItemTooltip && g_pNewItemTooltip->GetItemTooltip() && g_pMyInventory && g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_INVENTORY);
+	const float previewScale = 0.8f;
+	float fscale = 0.0f;
 	SIZE TextSize[2] = { 0, 0, 0, 0 };
 	int TextLine[2] = { 0, 0 };
 	int EmptyLine[2] = { 0, 0 };
@@ -610,11 +601,8 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 	if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_MASTER_LEVEL))
 		fscale = 1.3;
 	else
-		fscale = 1.1;
+		fscale = 1.05f;
 
-    if(richTooltip)fscale=1.18f;
-    const auto measure=[&](){
-        for(int column=0;column<2;++column){fWidth[column]=0;fHeight[column]=0;TextLine[column]=0;EmptyLine[column]=0;}
 	for (int i = 0; i < TextNum; ++i)
 	{
 		if (TextList[i][0] == '\0')
@@ -622,10 +610,10 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 			TextNum = i; break;
 		}
 
-		if (TextBold[i] || (richTooltip && i==g_pNewItemTooltip->GetIndexTooltipNam()))
-			g_pRenderText->SetFont(boldFont);
+		if (TextBold[i])
+			g_pRenderText->SetFont(g_hFontBold);
 		else
-			g_pRenderText->SetFont(normalFont);
+			g_pRenderText->SetFont(g_hFont);
 
 		current_left = 0;
 
@@ -650,7 +638,317 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 
 			if (TextList[i][0] == 0x0A)
 			{
-				iHeight *= 0.5f;
+				iHeight *= 0.3f;
+			}
+		}
+		else
+		{
+			++TextLine[current_left];
+			iHeight = (TextSize[current_left].cy);
+		}
+		fHeight[current_left] += (iHeight * fscale);
+	}
+
+	if (TextNum == 0)
+		return;
+
+	ITEM* dwIndentItem = NULL;
+
+	uint16_t max_vh_increase = 0;
+	uint16_t max_uw_increase = 0;
+
+	if (bRender3d)
+	{
+		dwIndentItem = g_pNewItemTooltip->GetItemTooltip();
+
+		if (dwIndentItem)
+		{
+			Script_Item* pItemAttr = GMItemMng->find(dwIndentItem->Type);
+
+			if (pItemAttr->Height > 1)
+			{
+				max_vh_increase = (pItemAttr->Getheight2() * previewScale + 4.0f) * g_fScreenRate_y;
+				max_uw_increase = pItemAttr->Getwidth2() * previewScale * g_fScreenRate_x;
+			}
+			else
+			{
+				max_vh_increase = (pItemAttr->Height * 32.0f + 4.0f) * g_fScreenRate_y;
+				max_uw_increase = (pItemAttr->Width * 32.0f) * g_fScreenRate_x;
+			}
+		}
+
+		fHeight[0] += max_vh_increase;
+
+		if (fWidth[0] < max_uw_increase)
+		{
+			fWidth[0] = max_uw_increase;
+		}
+		max_uw_increase = fWidth[0];
+	}
+
+	int pos[2] = { 0, 0 };
+
+	for (int i = 0; i < 2; i++)
+	{
+		if (!Success && i == 1)
+			continue;
+
+		if (Tab > 0)
+		{
+			fWidth[i] = Tab * 2;
+		}
+
+		fWidth[i] += 8.0f;
+		fHeight[i] += 2.0f;
+
+		pos[i] = (sx * g_fScreenRate_x) - fWidth[i] / 2.f;
+
+		if (pos[i] < 0)
+		{
+			pos[i] = 4.f;
+		}
+
+		if ((pos[i] + fWidth[i]) > (int)WindowWidth)
+		{
+			pos[i] = (int)WindowWidth - fWidth[i] - 1;
+		}
+	}
+
+	if (Success)
+	{
+		if (fHeight[0] < fHeight[1])
+			fHeight[0] = fHeight[1];
+
+		fHeight[1] = fHeight[0];
+
+		if ((pos[0] + fWidth[0]) + fWidth[1] > WindowWidth)
+			pos[0] = WindowWidth - ((fWidth[1] + fWidth[0]) + 6.f);
+		pos[1] = (pos[0] + fWidth[0] + 6.f);
+	}
+
+	float fsy[2] = { 0.f, 0.0 };
+
+	switch (iRenderPoint)
+	{
+	case STRP_BOTTOMCENTER:
+		fsy[0] = (sy * g_fScreenRate_y) - fHeight[0];
+		fsy[1] = (sy * g_fScreenRate_y) - fHeight[0];
+		break;
+	default:
+		fsy[0] = (sy * g_fScreenRate_y);
+		fsy[1] = (sy * g_fScreenRate_y);
+		break;
+	}
+
+	if (fsy[0] < 1.f || fsy[1] < 1.f)
+	{
+		fsy[0] = (1.f * g_fScreenRate_y);
+		fsy[1] = (1.f * g_fScreenRate_y);
+	}
+
+	EnableAlphaTest(true);
+
+	if (bUseBG == TRUE && TextNum > 0)
+	{
+		for (int i = 0; i < 2; i++)
+		{
+			if (!Success && i == 1)
+				continue;
+
+			if (gmProtect->shutdown_tooltipold)
+				g_pNameWindow->RenderTooltip((float)pos[i], fsy[i] - 8.0, (float)fWidth[i], fHeight[i] + 14.f);
+			else
+				g_pNameWindow->RenderTooltip_old((float)pos[i], fsy[i] - 8.0, (float)fWidth[i], fHeight[i] + 14.f);
+		}
+	}
+
+	if (bRender3d)
+	{
+		if (dwIndentItem)
+		{
+			Script_Item* pItemAttr = GMItemMng->find(dwIndentItem->Type);
+
+
+			float renderframex = pos[0];
+			float renderframey = fsy[0];
+
+			renderframex += ((max_uw_increase - pItemAttr->Getwidth() * previewScale * g_fScreenRate_x) / 2.0);
+			renderframey += (max_vh_increase - pItemAttr->Getheight() * previewScale * g_fScreenRate_y) / 2.0;
+
+			SEASON3B::begin3D();
+
+			RenderItem3D(renderframex / g_fScreenRate_x, renderframey / g_fScreenRate_y, pItemAttr->Getwidth() * previewScale, pItemAttr->Getheight() * previewScale, dwIndentItem->Type, dwIndentItem->Level, dwIndentItem->Option1, dwIndentItem->ExtOption);
+
+			SEASON3B::endrender3D();
+			//fWidth[0] / g_fScreenRate_x
+
+			fsy[0] += max_vh_increase;
+
+			EnableAlphaTest(true);
+			glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+		}
+	}
+
+	for (int i = 0; i < TextNum; i++)
+	{
+		if (TextBold[i])
+			g_pRenderText->SetFont(g_hFontBold);
+		else
+			g_pRenderText->SetFont(g_hFont);
+
+		g_pRenderText->SetBgColor(0);
+
+		if (gmProtect->shutdown_tooltipold)
+		{
+			HookColorFont(TextListColor[i]);
+		}
+		else
+		{
+			HookColorOldFont(TextListColor[i]);
+		}
+
+		float iHeight = 0;
+
+		current_left = 0;
+
+		if (Success && (i >= SteepLine[0] && i < SteepLine[1]))
+		{
+			current_left = 1;
+		}
+
+		if (TextList[i][0] == 0x0A || (TextList[i][0] == ' ' && TextList[i][1] == 0x00))
+		{
+			g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), TextList[i], lstrlen(TextList[i]), &TextSize[current_left]);
+			iHeight = (float)TextSize[current_left].cy;
+
+			if (TextList[i][0] == 0x0A)
+			{
+				iHeight *= 0.3f;
+			}
+		}
+		else
+		{
+
+			SIZE iTextSize;
+			g_pRenderText->RenderTextClipped(pos[current_left], fsy[current_left], TextList[i], fWidth[current_left], 0, iSort, &iTextSize);
+			iHeight = iTextSize.cy;
+		}
+		fsy[current_left] += (iHeight * fscale);
+	}
+
+	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+	DisableAlphaBlend();
+}
+
+void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSort, int iRenderPoint, BOOL bUseBG, bool bRender3d)
+{
+    const bool ancientSummary = iRenderPoint == STRP_ANCIENT_SET;
+    const ITEM* tooltipItem = !ancientSummary && g_pNewItemTooltip ? g_pNewItemTooltip->GetItemTooltip() : nullptr;
+    const int setType = tooltipItem ? (tooltipItem->ExtOption & 3) : 0;
+    const bool look2Ancient = gmProtect->LookAndFeel == 2
+        && (ancientSummary || setType == EXT_A_SET_OPTION || setType == EXT_B_SET_OPTION);
+    const bool classicAncient = look2Ancient || (gmProtect->LookAndFeel == 0
+        && (setType == EXT_A_SET_OPTION || setType == EXT_B_SET_OPTION));
+
+    if (gmProtect->shutdown_tooltipold && !classicAncient)
+    {
+        RenderSS18OriginalTipTextList(sx, sy, TextNum, Tab, iSort, iRenderPoint, bUseBG, bRender3d);
+        return;
+    }
+
+    TextNum=TextNum<0?0:TextNum>90?90:TextNum;
+    const bool richTooltip = !classicAncient && g_pNewItemTooltip && g_pNewItemTooltip->IsRichTooltip();
+    bRender3d = !classicAncient && (bRender3d || richTooltip);
+    HFONT normalFont=g_hFont,boldFont=g_hFontBold;
+    LOGFONTA baseFont={};GetObjectA(g_hFont,sizeof(baseFont),&baseFont);
+    int fontPixels=baseFont.lfHeight<0?-baseFont.lfHeight:baseFont.lfHeight;
+    if(fontPixels<2)fontPixels=12;
+    float fscale = 0.0;
+    if(richTooltip) {
+        fontPixels=(std::max)(10, fontPixels * 90 / 100);
+        normalFont=TooltipSizedFont(g_hFont,fontPixels);boldFont=TooltipSizedFont(g_hFontBold,fontPixels);
+    }
+    const bool besideInventory = richTooltip && !look2Ancient && tooltipItem && g_pMyInventory
+        && g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_INVENTORY);
+	SIZE TextSize[2] = { 0, 0, 0, 0 };
+	int TextLine[2] = { 0, 0 };
+	int EmptyLine[2] = { 0, 0 };
+	int SteepLine[2] = { -1, -1 };
+
+	float fWidth[2] = { 0, 0 };
+	float fHeight[2] = { 0, 0 };
+
+	bool Success = false;
+
+	if (!ancientSummary && g_csItemOption.m_ByLineIni != 0 && g_csItemOption.m_ByLineEnd != 0)
+	{
+		Success = true;
+		SteepLine[0] = g_csItemOption.m_ByLineIni;
+		SteepLine[1] = g_csItemOption.m_ByLineEnd;
+
+		g_csItemOption.m_ByLineIni = 0;
+		g_csItemOption.m_ByLineEnd = 0;
+	}
+
+	int current_left = 0;
+
+	if (g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_MASTER_LEVEL))
+		fscale = 1.3;
+	else
+		fscale = 1.1;
+
+    if(richTooltip)fscale=1.04f;
+    const int nameLine = richTooltip ? g_pNewItemTooltip->GetIndexTooltipNam() : -1;
+    const bool card = richTooltip && g_pNewItemTooltip->IsLook2Card() && bRender3d && bUseBG &&
+        nameLine >= 0 && nameLine < TextNum && TextList[nameLine][0] && TextList[nameLine][0] != 10 &&
+        !(Success && nameLine >= SteepLine[0] && nameLine < SteepLine[1]);
+    float nameWidth = 0.f, nameHeight = 0.f, cardSlot = 0.f;
+    bool cardHeader = false;
+    const auto measure=[&](){
+        nameWidth = nameHeight = 0.f;
+        for(int column=0;column<2;++column){fWidth[column]=0;fHeight[column]=0;TextLine[column]=0;EmptyLine[column]=0;}
+	for (int i = 0; i < TextNum; ++i)
+	{
+		if (TextList[i][0] == '\0')
+		{
+			TextNum = i; break;
+		}
+
+		if (TextBold[i] || (richTooltip && i==g_pNewItemTooltip->GetIndexTooltipNam()))
+			g_pRenderText->SetFont(boldFont);
+		else
+			g_pRenderText->SetFont(normalFont);
+
+		current_left = 0;
+
+		if (Success && (i >= SteepLine[0] && i < SteepLine[1]))
+		{
+			current_left = 1;
+		}
+
+		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), TextList[i], lstrlen(TextList[i]), &TextSize[current_left]);
+
+		float iHeight = 0;
+
+        if (card && i == nameLine)
+        {
+            nameWidth = (float)TextSize[0].cx;
+            nameHeight = (float)TextSize[0].cy;
+        }
+
+		if (fWidth[current_left] < TextSize[current_left].cx)
+		{
+			fWidth[current_left] = TextSize[current_left].cx;
+		}
+
+		if (TextList[i][0] == 0x0A || (TextList[i][0] == ' ' && TextList[i][1] == 0x00))
+		{
+			++EmptyLine[current_left];
+			iHeight = (float)TextSize[current_left].cy;
+
+			if (TextList[i][0] == 0x0A)
+			{
+				iHeight *= richTooltip ? 0.30f : 0.5f;
 			}
 		}
 		else
@@ -662,7 +960,7 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 	}
     };
     measure();
-    const bool itemTooltip=g_pNewItemTooltip && g_pNewItemTooltip->GetItemTooltip();
+    const bool itemTooltip = tooltipItem != nullptr;
     const float viewportWidth=(float)WindowWidth-16.0f;
     const float reservedTop=besideInventory?80.0f*g_fScreenRate_y:0.0f;
     const float reservedBottom=besideInventory?40.0f*g_fScreenRate_y:8.0f;
@@ -679,7 +977,8 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
     }
     const float minimumPreview=bRender3d && itemTooltip?24.0f*g_fScreenRate_y:0.0f;
     for(int attempt=0;attempt<24;++attempt){
-        const float bodyWidth=fWidth[0]+(Success?fWidth[1]+30.0f:24.0f);
+        const float nameRoom = card ? nameWidth + 40.f*g_fScreenRate_x + 32.f : 0.f;
+        const float bodyWidth = (std::max)(fWidth[0]+24.f,nameRoom) + (Success?fWidth[1]+30.f:0.f);
         const float bodyHeight=(fHeight[0]>fHeight[1]?fHeight[0]:fHeight[1])+minimumPreview+18.0f;
         const float ratio=TooltipGeometry::FitRatio(bodyWidth,bodyHeight,availableWidth,viewportHeight);
         if(ratio>=0.999f || fontPixels<=2)break;
@@ -691,7 +990,7 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 	if (TextNum == 0)
 		return;
 
-    if(itemTooltip&&richTooltip)fWidth[0]=(std::min)(availableWidth-12.0f,(std::max)(fWidth[0]+12.0f,260.0f*g_fScreenRate_x));
+    if(itemTooltip&&richTooltip)fWidth[0]=(std::min)(availableWidth-12.0f,(std::max)(fWidth[0]+12.0f,210.0f*g_fScreenRate_x));
 	ITEM* dwIndentItem = NULL;
 
 	uint16_t max_vh_increase = 0;
@@ -719,8 +1018,25 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 
         if(itemTooltip) {
             const float available=viewportHeight-fHeight[0]-18.0f;
-            const float desired=68.0f*g_fScreenRate_y;
+            const float desired=44.0f*g_fScreenRate_y;
             max_vh_increase=(uint16_t)(available>0?((available<desired)?available:desired):0);
+            // The name moves to the right of the model, but keeps its rarity color.
+            const float side = Success ? fWidth[1]+18.f : 0.f;
+            const float room = availableWidth-side;
+            const float slot = Look2ItemCard::Slot((float)max_vh_increase, g_fScreenRate_x);
+            const float wanted = (std::max)(fWidth[0]+12.f,nameWidth+slot+34.f);
+            if (card && Tab == 0 && room >= 130.f)
+            {
+                const float width = (std::min)(wanted, room - 2.f);
+                cardHeader = Look2ItemCard::Fits(room, (float)max_vh_increase, nameWidth, width,
+                                                 nameHeight, g_fScreenRate_x, g_fScreenRate_y);
+                if (cardHeader)
+                {
+                    fWidth[0] = width - 12.f;
+                    cardSlot = slot;
+                    fHeight[0] -= nameHeight * fscale;
+                }
+            }
             max_uw_increase=(uint16_t)((fWidth[0]>max_uw_increase)?fWidth[0]:max_uw_increase);
         }
 		fHeight[0] += max_vh_increase;
@@ -820,10 +1136,11 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 			if (!Success && i == 1)
 				continue;
 
-			if(richTooltip)
+            if(card)
+                Look2ItemCard::Frame((float)pos[i], frameTop[i], fWidth[i], fHeight[i]+14.f,
+                                    i==0 && cardHeader ? (float)max_vh_increase : 0.f, cardSlot);
+            else if(richTooltip)
                 RenderTooltipReferenceFrame((float)pos[i],fsy[i]-8.0f,fWidth[i],fHeight[i]+14.0f);
-            else if (gmProtect->shutdown_tooltipold)
-				g_pNameWindow->RenderTooltip((float)pos[i], fsy[i] - 8.0, (float)fWidth[i], fHeight[i] + 14.f);
 			else
 				g_pNameWindow->RenderTooltip_old((float)pos[i], fsy[i] - 8.0, (float)fWidth[i], fHeight[i] + 14.f);
 		}
@@ -840,14 +1157,26 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 			float renderframey = fsy[0];
 
             float itemW=(float)pItemAttr->Getwidth(),itemH=(float)pItemAttr->Getheight();
-            if(itemTooltip) {
+            if(cardHeader)
+            {
+                const float size = (std::max)(itemW*g_fScreenRate_x, itemH*g_fScreenRate_y);
+                const float fit = size>0 ? (std::min)(1.f, (cardSlot-4.f)/size) : 1.f;
+                itemW *= fit;
+                itemH *= fit;
+                renderframex += 8.f + (cardSlot - itemW*g_fScreenRate_x)*.5f;
+                renderframey += (cardSlot - itemH*g_fScreenRate_y)*.5f;
+            }
+            else if(itemTooltip) {
                 const float fitY=itemH>0?max_vh_increase/(itemH*g_fScreenRate_y):1.0f;
                 const float fitX=itemW>0?(fWidth[0]-12.0f)/(itemW*g_fScreenRate_x):1.0f;
                 const float fit=(fitX<fitY?fitX:fitY)<1.0f?(fitX<fitY?fitX:fitY):1.0f;
                 itemW*=fit;itemH*=fit;
             }
+            if (!cardHeader)
+            {
             renderframex += ((max_uw_increase-itemW*g_fScreenRate_x)/2.0f);
             renderframey += (max_vh_increase-itemH*g_fScreenRate_y)/2.0f;
+            }
 
 			SEASON3B::begin3D();
 
@@ -863,13 +1192,24 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 		}
 	}
 
-    if(besideInventory && bUseBG && TextNum>0) {
+    if (cardHeader)
+    {
+        g_pRenderText->SetFont(boldFont);
+        g_pRenderText->SetBgColor(0);
+        HookColorFont(TextListColor[nameLine]);
+        const float titleY = frameTop[0]+8.f+(cardSlot-nameHeight)*.5f;
+        g_pRenderText->RenderTextClipped(pos[0]+cardSlot+16.f, titleY, TextList[nameLine],
+                  fWidth[0]-cardSlot-24.f, 0, RT3_SORT_CENTER, NULL);
+    }
+
+    if (!card && !classicAncient && besideInventory && bUseBG && TextNum > 0) {
         RenderTooltipNeon((float)pos[0],frameTop[0],fWidth[0],fHeight[0]+14.0f);
         if(Success)RenderTooltipNeon((float)pos[1],frameTop[1],fWidth[1],fHeight[1]+14.0f);
     }
 
 	for (int i = 0; i < TextNum; i++)
 	{
+        if (cardHeader && i == nameLine) continue;
 		if (TextBold[i] || (richTooltip && i==g_pNewItemTooltip->GetIndexTooltipNam()))
 			g_pRenderText->SetFont(boldFont);
 		else
@@ -877,7 +1217,7 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 
 		g_pRenderText->SetBgColor(0);
 
-		if (richTooltip || gmProtect->shutdown_tooltipold)
+		if (richTooltip)
 		{
 			HookColorFont(TextListColor[i]);
 		}
@@ -904,13 +1244,13 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
 
 			if (TextList[i][0] == 0x0A)
 			{
-				iHeight *= 0.5f;
+				iHeight *= richTooltip ? 0.30f : 0.5f;
 			}
 		}
 		else
 		{
 
-            if(richTooltip && i==g_pNewItemTooltip->GetIndexTooltipNam()){
+            if(!card && richTooltip && i==g_pNewItemTooltip->GetIndexTooltipNam()){
                 SIZE titleSize={};g_pRenderText->SetFont(boldFont);g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(),TextList[i],lstrlen(TextList[i]),&titleSize);
                 RenderTooltipTitleBand((float)pos[current_left],fsy[current_left]-2.0f,fWidth[current_left],titleSize.cy*fscale+4.0f);
             }
@@ -921,7 +1261,9 @@ void RenderTipTextList(const int sx, const int sy, int TextNum, int Tab, int iSo
                 glPushAttrib(GL_ENABLE_BIT|GL_CURRENT_BIT|GL_LINE_BIT|GL_COLOR_BUFFER_BIT);
                 glDisable(GL_TEXTURE_2D);glDisable(GL_DEPTH_TEST);glDisable(GL_ALPHA_TEST);
                 glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-                glColor4f(0.48f,0.49f,0.50f,0.70f);glLineWidth(1.0f);
+                if(card)glColor4f(.78f,.63f,.35f,.82f);
+                else glColor4f(0.48f,0.49f,0.50f,0.70f);
+                glLineWidth(1.0f);
                 const float lineY=WindowHeight-(fsy[current_left]+iHeight*0.5f);
                 glBegin(GL_LINES);glVertex2f(pos[current_left]+12.0f,lineY);
                 glVertex2f(pos[current_left]+fWidth[current_left]-12.0f,lineY);glEnd();
@@ -3365,102 +3707,89 @@ void RenderSkillInfo(int sx, int sy, int Type, int SkillNum, int iRenderPoint /*
 	RenderTipTextList(sx, sy, TextNum, 0, RT3_SORT_CENTER, iRenderPoint);
 }
 
+// Use the drop's world position even when Alt moves the name to avoid overlap.
+static bool GroundNameNeedsContrast(const OBJECT* obj, DWORD text)
+{
+    if (!obj) return false;
+    const float x = obj->Position[0] / TERRAIN_SCALE;
+    const float y = obj->Position[1] / TERRAIN_SCALE;
+    if (!(x >= 0 && y >= 0 && x < TERRAIN_SIZE-1 && y < TERRAIN_SIZE-1)) return false;
+    const int ix = int(x), iy = int(y);
+    const int i = ix + iy*TERRAIN_SIZE;
+    const float u = x-ix, v = y-iy;
+    const float* blend = &TerrainMappingAlpha[i];
+    const float a = (1.f-v)*((1.f-u)*blend[0] + u*blend[1]) +
+                    v*((1.f-u)*blend[TERRAIN_SIZE] + u*blend[TERRAIN_SIZE+1]);
+    vec3_t light;
+    RequestTerrainLight(obj->Position[0], obj->Position[1], light);
+    const GroundItemContrast::Color color = {float(GetRed(text)),float(GetGreen(text)),float(GetBlue(text))};
+    return GroundItemContrast::NeedsStroke(color, TerrainMappingLayer1[i], TerrainMappingLayer2[i], a, light);
+}
+
+
+static int GroundItemColor(int type, int levelBits, int excellent, int setOption, int color)
+{
+    if (type == ITEM_POTION + 15)
+        return TEXT_COLOR_YELLOW;
+    if (type >= ITEM_SWORD && type < ITEM_WING)
+    {
+        const int set = setOption & 3;
+        if (set == EXT_A_SET_OPTION || set == EXT_B_SET_OPTION)
+            return TEXT_COLOR_GREEN_BLUE;
+        // Only correct a plain equipment label. Keep custom, socket and rank colors.
+        if (color == TEXT_COLOR_WHITE || color == 20)
+        {
+            if (excellent & 0x3f) return TEXT_COLOR_GREEN;
+            const int level = (levelBits >> 3) & 15;
+            if (level >= 7) return TEXT_COLOR_YELLOW;
+            if ((levelBits & 0x87) || (excellent & 0x40)) return TEXT_COLOR_BLUE;
+        }
+    }
+    return color;
+}
+
 void RenderItemName(ITEM_t* item, int Number, OBJECT* pObj, int ItemLevel, int ItemOption, int ItemExtOption, bool Sort)
 {
-	float _ScreenX, _ScreenY;
+    const float x = Sort ? float(pObj->ScreenX) : MouseRenderX;
+    const float y = (Sort ? float(pObj->ScreenY) : MouseRenderY) - 15.f;
+    const HDC dc = g_pRenderText->GetFontDC();
+    const HFONT oldFont = (HFONT)GetCurrentObject(dc, OBJ_FONT);
+    const DWORD oldText = g_pRenderText->GetTextColor();
+    const DWORD oldBg = g_pRenderText->GetBgColor();
+    g_pRenderText->SetFont(g_hFontBold);
+    SIZE extent = {};
+    g_pMultiLanguage->_GetTextExtentPoint32(dc, item->Name, lstrlen(item->Name), &extent);
 
-	GLfloat fCurColor[4];
+    // Keep the previous box centre or the original top of the plain text.
+    const float top = gmProtect->m_RenderItemNameDrop == 1 ? y - float(extent.cy / 2) : y;
+    glPushAttrib(GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+    GroundItemLabel::DrawBand(x, top + .5f * extent.cy, float(extent.cx),
+                              g_fScreenRate_x, g_fScreenRate_y, WindowHeight);
 
-	glGetFloatv(GL_CURRENT_COLOR, fCurColor);
-
-	if (gmProtect->m_RenderItemNameDrop == 1)
-	{
-		SIZE RenderBoxSize;
-
-		g_pMultiLanguage->_GetTextExtentPoint32(g_pRenderText->GetFontDC(), item->Name, strlen(item->Name), &RenderBoxSize);
-
-		if (Sort == true)
-		{
-			_ScreenX = pObj->ScreenX;
-			_ScreenY = (pObj->ScreenY - 15);
-		}
-		else
-		{
-			_ScreenX = MouseRenderX;
-			_ScreenY = (MouseRenderY - 15);
-		}
-		float RenderSizeX = (RenderBoxSize.cx + 32.f);
-		float RenderSizeY = (RenderBoxSize.cy + (RenderBoxSize.cy));
-
-		_ScreenY -= (RenderSizeY * 0.5);
-		_ScreenX -= (RenderSizeX * 0.5);
-
-		EnableAlphaTest();
-
-		glColor4f(1.f, 1.f, 1.f, 1.f);
-
-		jpexs::RenderBoxjpexs_dds(IMAGE_HUD_PLAYER, _ScreenX, _ScreenY, RenderSizeX, RenderSizeY);
-
-		g_pRenderText->SetFont(g_hFontBold);
-
-		HookColorFont(item->RenderColor);
-
-		if (Sort == true)
-			_ScreenX = pObj->ScreenX;
-		else
-			_ScreenX = MouseRenderX;
-
-		g_pRenderText->RenderTextClipped(_ScreenX, _ScreenY, item->Name, 0, RenderSizeY, RT3_WRITE_CENTER, NULL);
-
-	}
-	else
-	{
-		g_pRenderText->SetBgColor(0, 0, 0, 0xFF);
-
-		if (item->RenderTextBold != TRUE)
-			g_pRenderText->SetFont(g_hFont);
-		else
-			g_pRenderText->SetFont(g_hFontBold);
-
-		g_pRenderText->SetTextColor(0xFFFFFFFF);
-
-		EnableAlphaTest();
-
-		HookColorFont(item->RenderColor);
-
-		GLfloat _fCurColor[4] = { 1.f, 1.f, 1.f, 0.0f };
-
-		glGetFloatv(GL_CURRENT_COLOR, _fCurColor);
-
-		if (_fCurColor[0] < 0.9f || _fCurColor[1] < 0.9f || _fCurColor[2] < 0.9f)
-		{
-			g_pRenderText->SetTextColor(_fCurColor[0] * 255, _fCurColor[1] * 255, _fCurColor[2] * 255, 255);
-		}
-
-		if (Sort == true)
-		{
-			_ScreenX = pObj->ScreenX;
-			_ScreenY = (pObj->ScreenY - 15);
-		}
-		else
-		{
-			_ScreenX = MouseRenderX;
-			_ScreenY = (MouseRenderY - 15);
-		}
-
-		if (ItemExtOption % 4 == 1 || ItemExtOption % 4 == 2)
-		{
-			glColor3f(1.0, 1.0, 1.0);
-			g_pRenderText->SetTextColor(0, 0xFFu, 0, 0xFFu);
-			g_pRenderText->SetBgColor(0x3Cu, 0x3Cu, 0xC8u, 0xFFu);
-		}
-
-		g_pRenderText->SetBgColor(0, 0, 0, 0xFFu);
-		g_pRenderText->RenderTextClipped(_ScreenX, _ScreenY, item->Name, 0, 0, RT3_WRITE_CENTER, 0);
-		g_pRenderText->SetTextColor(0xFFu, 0xE6u, 0xC8u, 0xFFu);
-		g_pRenderText->SetBgColor(0, 0, 0, 0xFFu);
-	}
-	glColor4fv(fCurColor);
+    // Use the same palette as the client before choosing the contour.
+    const int dropColor = GroundItemColor(item->Item.Type, item->Item.Level, ItemOption, ItemExtOption, item->RenderColor);
+    const DWORD rgba = ItemPaletteRGBA(dropColor);
+    g_pRenderText->SetTextColor(BYTE(rgba >> 24), BYTE(rgba >> 16), BYTE(rgba >> 8), 255);
+    g_pRenderText->SetBgColor(0);
+    // The clipped text normally sets up blending when drawing its own box.
+    // Mask transparent texels explicitly even after a 3D tooltip changed GL state.
+    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.f);
+    glColor4ub(255,255,255,255);
+    const bool previousStroke = GroundItemLabel::BlackStroke();
+    const bool oldStrong = GroundItemLabel::StrongStroke();
+    GroundItemLabel::StrongStroke() = GroundNameNeedsContrast(pObj, g_pRenderText->GetTextColor());
+    GroundItemLabel::BlackStroke() = true;
+    g_pRenderText->RenderTextClipped(x, top, item->Name, 0, 0, RT3_WRITE_CENTER, NULL);
+    GroundItemLabel::StrongStroke() = oldStrong;
+    GroundItemLabel::BlackStroke() = previousStroke;
+    glPopAttrib();
+    g_pRenderText->SetTextColor(oldText);
+    g_pRenderText->SetBgColor(oldBg);
+    if (oldFont) g_pRenderText->SetFont(oldFont);
 }
 
 int GetScreenWidth()
@@ -5158,6 +5487,39 @@ void RenderObjectScreen(int Type, int ItemLevel, int Option1, int ExtOption, vec
 		Vector(1.f, 1.f, 1.f, Light);
 	}
 	VectorCopy(Position, o->Position);
+
+	const int armorIndex = (Type - MODEL_HELM) % MAX_ITEM_INDEX;
+	const bool traceClassicSet = Type >= MODEL_HELM && Type < MODEL_BOOTS + MAX_ITEM_INDEX &&
+		(armorIndex == 37 || armorIndex == 38);
+	if (traceClassicSet)
+	{
+		static int loggedModels[5][2]{};
+		const int category = (Type - MODEL_HELM) / MAX_ITEM_INDEX;
+		const int set = armorIndex - 37;
+		if (loggedModels[category][set] != Type)
+		{
+			BMD* model = gmClientModels->GetModel(Type);
+			if (model && model->Textures && model->IndexTexture)
+			{
+				if (FILE* log = std::fopen("InventoryArmorTextures.log", "a"))
+				{
+					loggedModels[category][set] = Type;
+					for (int mesh = 0; mesh < model->NumMeshs; ++mesh)
+					{
+						const int slot = model->Meshs[mesh].Texture;
+						if (slot < 0 || slot >= model->NumMeshs)
+							continue;
+						const auto id = model->IndexTexture[slot];
+						const BITMAP_t* bitmap = Bitmaps.GetTexture(id);
+						std::fprintf(log, "PID=%lu Model=%d ArmorIndex=%d Category=%d Level=%d Mesh=%d Ref=%.*s Bitmap=%u Loaded=%s\n",
+							GetCurrentProcessId(), Type, armorIndex, category, Level, mesh, 32,
+							model->Textures[slot].FileName, id, bitmap ? bitmap->FileName : "(missing)");
+					}
+					std::fclose(log);
+				}
+			}
+		}
+	}
 
 	if (GMItemMng->IsLuckyItem(Type - MODEL_ITEM))
 		RenderPartObject(o, Type, NULL, Light, o->Alpha, ItemLevel, Option1, MAX_MODELS, true, true, true, 0, RENDER_TEXTURE);

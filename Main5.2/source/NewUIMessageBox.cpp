@@ -476,7 +476,7 @@ void SEASON3B::CNewUIMessageBoxMng::LoadImages()
 	LoadBitmap("Interface\\newui_Bar_switch01.jpg", IMAGE_MSGBOX_PROGRESS_BG, GL_LINEAR);
 	LoadBitmap("Interface\\newui_Bar_switch02.jpg", IMAGE_MSGBOX_PROGRESS_BAR, GL_LINEAR);
 	LoadBitmap("Interface\\newui_DuelWindow.tga", IMAGE_MSGBOX_DUEL_BACK, GL_LINEAR);
-	LoadBitmap("Interface\\laf0_system_menu.tga", BITMAP_LAF0_SYSTEM_MENU, GL_LINEAR, GL_CLAMP_TO_EDGE);
+	LoadBitmap(gmProtect->LookAndFeel == 4 ? "Interface\\HUD\\Look-4\\LegendHUD\\DreamMenus.tga" : "Interface\\laf0_system_menu.tga", BITMAP_LAF0_SYSTEM_MENU, GL_LINEAR, GL_CLAMP_TO_EDGE);
 
 #if MAIN_UPDATE > 603
 	LoadBitmap("Interface\\HUD_TEST\\newui_message_line.dds", BITMAP_msgbox_line, GL_LINEAR);

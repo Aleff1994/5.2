@@ -1,4 +1,6 @@
 #include "stdafx.h"
+#include "BossBeamVisual.h"
+#include <map>
 #include "UIWindows.h"
 #include "ZzzOpenglUtil.h"
 #include "zzztexture.h"
@@ -510,6 +512,7 @@ bool M33Aida::MoveAidaMonsterVisual(OBJECT* pObject, BMD* pModel)
 	break;
 	case MODEL_MONSTER01 + 105:
 	{
+
 		vec3_t Light;
 		Vector(1.f, 0.0f, 0.0f, Light);
 		AddTerrainLight(pObject->Position[0], pObject->Position[1], Light, 3, PrimaryTerrainLight);
@@ -1010,6 +1013,12 @@ bool M33Aida::RenderAidaMonsterVisual(CHARACTER* pCharacter, OBJECT* pObject, BM
 	break;
 	case MODEL_MONSTER01 + 105:
 	{
+        static std::map<const OBJECT*,BossBeamVisual::FrameGate> beamEvents;
+        static int beamMap=-1;
+        if(beamMap!=World || beamEvents.size()>MAX_CHARACTERS_CLIENT){beamEvents.clear();beamMap=World;}
+        const bool emitAttackBeam=beamEvents[pObject].Once(World,pObject->Type,pObject->CurrentAction,
+            pObject->AnimationFrame,MONSTER01_ATTACK2,9.);
+
 		vec3_t Relative, Position, Light, Angle = { 0.0f, 0.0f, 0.0f };
 		float Random_Light;
 
@@ -1082,9 +1091,9 @@ bool M33Aida::RenderAidaMonsterVisual(CHARACTER* pCharacter, OBJECT* pObject, BM
 			BoneManager::GetBonePosition(pObject, "Monster105_R_Hand", Relative, Position);
 			CreateParticleSync(BITMAP_TRUE_FIRE, Position, Angle, Light, 6, 2.1f);
 		}
-		if ((pObject->AnimationFrame >= 9.0f && pObject->AnimationFrame <= 10.0f) && pObject->CurrentAction == MONSTER01_ATTACK2)
+		if (emitAttackBeam)
 		{
-			CreateEffectSync(BITMAP_BOSS_LASER, Position, pObject->Angle, Light, 1);
+			CreateEffect(BITMAP_BOSS_LASER, Position, pObject->Angle, Light, 1, pObject);
 		}
 
 		if (pObject->CurrentAction == MONSTER01_STOP1 || pObject->CurrentAction == MONSTER01_STOP2)
@@ -1491,14 +1500,13 @@ bool M33Aida::AttackEffectAidaMonster(CHARACTER* pCharacter, OBJECT* pObject, BM
 	return true;
 	case 309:
 	{
-		for (int i = 0; i < 5; i++)
+		if (pCharacter->AttackTime == 10 && pObject->CurrentAction == MONSTER01_ATTACK1)
 		{
-			if (pCharacter->AttackTime == (10) && pObject->CurrentAction == MONSTER01_ATTACK1)
-			{
-				vec3_t Light;
-				Vector(1.f, 1.f, 1.f, Light);
-				CreateEffect(MODEL_STORM, pObject->Position, pObject->Angle, Light, 3 + i);
-			}
+			vec3_t Light;
+			Vector(1.f, 1.f, 1.f, Light);
+			const int step = ShouldReduceBossSkillLayers(pObject) ? 2 : 1;
+			for (int subtype = 3; subtype <= 7; subtype += step)
+				CreateEffect(MODEL_STORM, pObject->Position, pObject->Angle, Light, subtype);
 		}
 	}
 	return true;

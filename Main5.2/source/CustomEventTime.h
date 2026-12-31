@@ -48,8 +48,9 @@ public:
 	void GCReqEventTime(PMSG_CUSTOM_EVENTTIME_RECV* lpMsg);
 	void DrawEventTimePanelWindow();
 
-	bool Click;
-	DWORD OpenTestDelay;
+	int m_SelectedEventRow = 0;
+	DWORD m_LastEventRequest = 0;
+	DWORD m_LastEventResponse = 0;
 	void OpenTestWindow(int Page = 0);
 
 	CUSTOM_EVENT_INFO m_CustomEventInfo[MAX_EVENTTIME];
@@ -57,7 +58,6 @@ public:
 	CUSTOM_EVENTTIME_DATA gCustomEventTime[MAX_EVENTTIME];
 	int EventTimeLoad;
 	int EventTimeEnable;
-	int EventTimeTickCount;
 	int Page;
 	int Category;
 	int Arena;

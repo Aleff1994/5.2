@@ -1,3 +1,4 @@
+class steady_clock_;
 //////////////////////////////////////////////////////////////////////////
 //  GMHellas.h
 //////////////////////////////////////////////////////////////////////////
@@ -33,9 +34,9 @@ bool    RenderHellasObjectMesh  ( OBJECT* o, BMD* b );
 int     CreateBigMon ( OBJECT* o );
 void    MoveBigMon ( OBJECT* o );
 
-void    CreateMonsterSkill_ReduceDef( OBJECT* o, double AttackTime, BYTE time, float Height );
-void    CreateMonsterSkill_Poison( OBJECT* o, double AttackTime, BYTE time );
-void    CreateMonsterSkill_Summon( OBJECT* o, double AttackTime, BYTE time );
+void    CreateMonsterSkill_ReduceDef( OBJECT* o, const steady_clock_& AttackTime, BYTE time, float Height, int effectCount = 3 );
+void    CreateMonsterSkill_Poison( OBJECT* o, const steady_clock_& AttackTime, BYTE time, int effectCount = 5 );
+void    CreateMonsterSkill_Summon( OBJECT* o, const steady_clock_& AttackTime, BYTE time );
 
 void    SetActionDestroy_Def ( OBJECT* o );
 void    RenderDestroy_Def ( OBJECT* o, BMD* b );

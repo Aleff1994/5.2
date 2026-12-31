@@ -2,6 +2,15 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "FrameLoad.h"
+#include "ClientFrameRate.h"
+#include "Look2MatrixSettings.h"
+#include "AutoPotion.h"
+extern bool CtrlToggle;
+extern HFONT GetReadableInterfaceFont(bool bold);
+#include "WaterWorld.h"
+#include "FrameCostProfile.h"
+#include "../../Utilities/CameraHorizon.h"
 #include "UIManager.h"
 #include "GuildCache.h"
 #include "ZzzOpenglUtil.h"
@@ -89,7 +98,7 @@ extern void UpdateRealRenderFPSCounter();
 static void RenderMuHelperRangeRing(float radius, float red, float green, float blue)
 {
 	const float rangeScale = (radius / TERRAIN_SCALE) * 2.0f;
-	const float rotation = (float)(timeGetTime() % 18000) * (360.0f / 18000.0f);
+	const float rotation = (float)(timeGetTime() % 36000) * (360.0f / 36000.0f);
 	const float pulse = 0.78f + sinf((float)timeGetTime() * 0.0022f) * 0.12f;
 
 	vec3_t outerLight;
@@ -99,7 +108,7 @@ static void RenderMuHelperRangeRing(float radius, float red, float green, float 
 		rangeScale, rangeScale, outerLight, rotation, 0.72f, 1.5f);
 
 	vec3_t innerLight;
-	Vector(1.0f, 0.86f, 0.38f, innerLight);
+	Vector(1.0f, 0.95f, 0.76f, innerLight);
 	RenderTerrainAlphaBitmap(BITMAP_MAGIC_CIRCLE,
 		Hero->Object.Position[0], Hero->Object.Position[1],
 		rangeScale * 0.94f, rangeScale * 0.94f, innerLight,
@@ -144,16 +153,7 @@ static void RenderMuHelperRanges()
 	// Blend aditivo: o fundo preto da textura nao aparece.
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE);
 	glDepthMask(GL_FALSE);
-	if (pickupTab)
-	{
-		// Obtaining: circulo dourado luminoso, conforme a referencia.
-		RenderMuHelperRangeRing(radius, 1.00f, 0.82f, 0.28f);
-	}
-	else
-	{
-		// Hunting: circulo dourado luminoso, conforme a referencia.
-		RenderMuHelperRangeRing(radius, 1.00f, 0.82f, 0.28f);
-	}
+	RenderMuHelperRangeRing(radius, 1.00f, 0.92f, 0.67f);
 
 	glDepthMask(GL_TRUE);
 	glPopAttrib();
@@ -350,6 +350,20 @@ namespace
 	float g_AtmosphereFog = 0.0f;
 	float g_AtmosphereCloud = 0.0f;
 	float g_ServerSkyHorizonColor[3] = {0.60f, 0.68f, 0.76f};
+	bool UseDeviasWinterLook()
+	{
+		if (SceneFlag != MAIN_SCENE || World != WD_2DEVIAS)
+			return false;
+		static DWORD lastRead = 0;
+		static bool enabled = true;
+		const DWORD now = GetTickCount();
+		if (!lastRead || now - lastRead >= 1000)
+		{
+			enabled = GetPrivateProfileIntA("VisualTrial", "DeviasWinterLook", 1, ".\\config.ini") != 0;
+			lastRead = now;
+		}
+		return enabled;
+	}
 	DWORD g_AtmosphereUpdatedAt = 0;
 	bool g_AtmosphereTimeEnabled = true;
 	bool g_AtmosphereDynamicSunShadows = true;
@@ -505,6 +519,13 @@ namespace
 
 	// Six-face sky assets, with the existing procedural sky as fallback.
 	GLuint g_ServerSkyFaces[6] = {};
+	float g_SkyBottomMean[3]={.10f,.16f,.22f};
+	bool UseProjectedCameraHorizon(){
+	 static DWORD read=0;static bool enabled=true;DWORD now=GetTickCount();
+	 if(!read||now-read>=1000){enabled=GetPrivateProfileIntA("WorldLighting","CameraHorizon",1,".\\config.ini")!=0;read=now;}
+	 return enabled&&SceneFlag==MAIN_SCENE&&(World == WD_0LORENCIA || World == WD_34CRYWOLF_1ST);
+	}
+
 	int g_ServerSkyWorld = -1;
 	bool g_ServerSkyAttempted = false;
 	const char* g_ServerSkyFaceNames[6] = {
@@ -522,7 +543,7 @@ namespace
 		g_ServerSkyAttempted = false;
 	}
 
-	bool LoadServerSkyBMP(const char* path, GLuint& texture)
+	bool LoadServerSkyBMP(const char* path, GLuint& texture, float* mean = nullptr)
 	{
 		FILE* file = nullptr;
 		if (fopen_s(&file, path, "rb") != 0 || !file) return false;
@@ -575,6 +596,13 @@ namespace
 			}
 		}
 		fclose(file);
+		if(mean){
+		 double sums[3]={};int samples=0;
+		 for(int y=0;y<height;y+=(std::max)(1,height/32))for(int x=0;x<width;x+=(std::max)(1,width/32)){
+		  for(int c=0;c<3;++c)sums[c]+=rgba[(static_cast<size_t>(y)*width+x)*4+c];++samples;
+		 }
+		 for(int c=0;c<3;++c)mean[c]=static_cast<float>(sums[c]/(samples*255.0));
+		}
 		glGenTextures(1, &texture);
 		if (!texture) return false;
 		glBindTexture(GL_TEXTURE_2D, texture);
@@ -616,7 +644,7 @@ namespace
 			{
 				char path[MAX_PATH] = {};
 				sprintf_s(path, ".\\Data\\Custom\\Sky\\World%d\\%s", World + 1, g_ServerSkyFaceNames[i]);
-				LoadServerSkyBMP(path, g_ServerSkyFaces[i]);
+				LoadServerSkyBMP(path, g_ServerSkyFaces[i],i==1?g_SkyBottomMean:nullptr);
 			}
 		}
 		for (int i = 0; i < 6; ++i)
@@ -665,6 +693,22 @@ namespace
 			}
 			glEnd();
 		}
+		if(UseProjectedCameraHorizon()){
+		 // Match the distant scene to this map's actual sky, not a white palette.
+		 float haze[3];for(int c=0;c<3;++c)haze[c]=g_ServerSkyHorizonColor[c]=g_SkyBottomMean[c]*brightness;
+		 glDisable(GL_TEXTURE_2D);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+		 const float xy[4][2]={{-size,-size},{size,-size},{size,size},{-size,size}};
+		 glBegin(GL_QUADS);
+		 for(int i=0;i<4;++i){int j=(i+1)%4;
+		  glColor4f(haze[0],haze[1],haze[2],1.f);glVertex3f(xy[i][0],xy[i][1],bottom);glVertex3f(xy[j][0],xy[j][1],bottom);
+		  glVertex3f(xy[j][0],xy[j][1],0.f);glVertex3f(xy[i][0],xy[i][1],0.f);
+		  glVertex3f(xy[i][0],xy[i][1],0.f);glVertex3f(xy[j][0],xy[j][1],0.f);
+		  glColor4f(haze[0],haze[1],haze[2],0.f);glVertex3f(xy[j][0],xy[j][1],size*.14f);glVertex3f(xy[i][0],xy[i][1],size*.14f);
+		 }
+		 glColor4f(haze[0],haze[1],haze[2],1.f);
+		 for(int i=0;i<4;++i)glVertex3f(xy[i][0],xy[i][1],bottom);
+		 glEnd();
+		}
 		glPopMatrix();
 		glPopAttrib();
 		return true;
@@ -701,6 +745,17 @@ namespace
 			{0.050f, 0.095f, 0.205f}, {0.930f, 0.500f, 0.285f},
 			{0.720f, 0.850f, 0.970f}, {0.930f, 0.350f, 0.190f}
 		};
+		static constexpr float winterTop[4][3] = {
+			{0.026f, 0.049f, 0.119f}, {0.233f, 0.378f, 0.558f},
+			{0.204f, 0.436f, 0.704f}, {0.113f, 0.196f, 0.360f}
+		};
+		static constexpr float winterHorizon[4][3] = {
+			{0.100f, 0.154f, 0.252f}, {0.625f, 0.710f, 0.818f},
+			{0.739f, 0.823f, 0.904f}, {0.438f, 0.506f, 0.660f}
+		};
+		const bool winterLook = UseDeviasWinterLook();
+		const auto& skyTop = winterLook ? winterTop : top;
+		const auto& skyHorizon = winterLook ? winterHorizon : horizon;
 		const int phase = (int)(hour / 6.0f) % 4;
 		float blend = (hour - phase * 6.0f) / 6.0f;
 		blend = blend * blend * (3.0f - 2.0f * blend);
@@ -711,10 +766,10 @@ namespace
 		float upper[3], lower[3];
 		for (int i = 0; i < 3; ++i)
 		{
-			upper[i] = (top[phase][i] + (top[next][i] - top[phase][i]) * blend) * (1.0f - dark);
-			lower[i] = (horizon[phase][i] + (horizon[next][i] - horizon[phase][i]) * blend) * (1.0f - dark * 0.72f);
+			upper[i] = (skyTop[phase][i] + (skyTop[next][i] - skyTop[phase][i]) * blend) * (1.0f - dark);
+			lower[i] = (skyHorizon[phase][i] + (skyHorizon[next][i] - skyHorizon[phase][i]) * blend) * (1.0f - dark * 0.72f);
 		}
-		if (World == WD_2DEVIAS)
+		if (World == WD_2DEVIAS && !winterLook)
 		{
 			upper[0] *= 0.86f; lower[0] *= 0.90f;
 			upper[2] *= 1.10f; lower[2] *= 1.08f;
@@ -865,8 +920,10 @@ namespace
 			if (endPercent > 150) endPercent = 150;
 			lastOptionRead = tick;
 		}
+		// Keep only the distant edge of Crywolf blended when full weather fog is off.
+		const bool crywolfEdge = World == WD_34CRYWOLF_1ST && UseProjectedCameraHorizon();
 		if (g_RenderBackend.GetModernBackend() != nullptr ||
-			!enabled)
+			(!enabled && !crywolfEdge))
 			return false;
 		const bool outdoor = World == WD_0LORENCIA || World == WD_2DEVIAS ||
 			World == WD_3NORIA || World == WD_8TARKAN || World == WD_33AIDA ||
@@ -887,9 +944,16 @@ namespace
 			for (int c = 0; c < 3; ++c)
 				color[c] = color[c] * 0.80f + neutral * 0.20f;
 		}
-		const float startRatio = startPercent * 0.01f * (useLorenciaLook ? 0.90f : 1.0f);
-		const float fogStart = CameraViewFar * startRatio * (1.0f - weather * 0.30f);
-		const float fogEnd = CameraViewFar * (endPercent * 0.01f) * (1.0f - weather * 0.18f);
+		const bool winterLook = UseDeviasWinterLook();
+		const float startRatio = startPercent * 0.01f * (winterLook ? 0.82f : (useLorenciaLook ? 0.90f : 1.0f));
+		float fogStart = CameraViewFar * startRatio * (1.0f - weather * 0.30f);
+		float fogEnd = CameraViewFar * (endPercent * 0.01f) * (winterLook ? 0.93f : 1.0f) * (1.0f - weather * 0.18f);
+		if(UseProjectedCameraHorizon()){
+		 float scale=g_pOption?g_pOption->GetViewDistanceScale():1.f;
+		 CameraHorizon::FogRange(CameraViewFar,CameraHorizon::WideViewDistanceScale(scale,CameraFOV),weather,startPercent,endPercent,fogStart,fogEnd);
+		 if (crywolfEdge && !enabled) fogStart = fogEnd * 0.84f;
+		 for(int c=0;c<3;++c)color[c]=g_ServerSkyHorizonColor[c];
+		}
 		wasEnabled = glIsEnabled(GL_FOG) == GL_TRUE;
 		glPushAttrib(GL_FOG_BIT);
 		glFogi(GL_FOG_MODE, GL_LINEAR);
@@ -917,8 +981,9 @@ namespace
 		}
 		const int desiredCount = (int)((420.0f + 230.0f * stormMix) * intensity);
 		int adaptiveMax = rainParticleMax;
-		if (RealRenderFPS > 0.0f && RealRenderFPS < 38.0f) adaptiveMax = 120;
-		else if (RealRenderFPS > 0.0f && RealRenderFPS < 48.0f) adaptiveMax = 200;
+        const float weatherFps = ClientFrameRate::DetailRate(RealRenderFPS);
+		if (weatherFps > 0.0f && weatherFps < 38.0f) adaptiveMax = 120;
+		else if (weatherFps > 0.0f && weatherFps < 48.0f) adaptiveMax = 200;
 		const int count = (desiredCount < adaptiveMax) ? desiredCount : adaptiveMax;
 		if (count < 1) return;
 		const float now = tick * 0.001f;
@@ -1018,11 +1083,12 @@ namespace
 			previousX[i] = x;
 			previousY[i] = y;
 			if (z <= ground) continue;
-			const float length = 31.0f + 15.0f * stormMix + variety * (22.0f + 6.0f * stormMix);
+			const float length = waterTrial ? 17.0f + variety * variety * 40.0f + stormMix * 12.0f : 31.0f + 15.0f * stormMix + variety * (22.0f + 6.0f * stormMix);
 			const float distance = fmaxf(fabsf(x - px), fabsf(y - py)) / radius;
 			const float alpha = (0.30f + 0.07f * stormMix) * (1.0f - distance * 0.42f) * (0.65f + variety * 0.35f);
 			glColor4f(0.68f, 0.79f, 0.91f, alpha);
 			glVertex3f(x, y, z);
+			if (waterTrial) glColor4f(0.53f, 0.67f, 0.83f, 0.0f);
 			glVertex3f(x - length * wind, y, z + length);
 		}
 		glEnd();
@@ -1030,13 +1096,14 @@ namespace
 		glLineWidth(1.5f);
 		glBegin(GL_LINES);
 		int drawnImpacts = 0;
-		const int impactBudget = waterTrial ? ((RealRenderFPS > 0.f && RealRenderFPS < 58.f) ? 16 : 48) : 192;
+        const float impactFps = ClientFrameRate::DetailRate(RealRenderFPS);
+		const int impactBudget = waterTrial ? ((impactFps > 0.f && impactFps < 58.f) ? 16 : 48) : 192;
 		for (int i = 0; showImpacts && i < 192 && drawnImpacts < impactBudget; ++i)
 		{
 			const RainImpact& hit = impacts[i];
 			if (hit.born == 0) continue;
 			const float age = (tick - hit.born) * 0.001f;
-			const float lifetime = hit.water ? 0.52f : 0.14f;
+			const float lifetime = hit.water ? 0.52f : (waterTrial ? 0.19f : 0.14f);
 			if (age > lifetime) continue;
 			if (waterTrial && !rainImpactsEnabled && !hit.water) continue;
             // Lorencia rain already perturbs shader normals: do not draw white line circles.
@@ -1064,6 +1131,25 @@ namespace
 					glVertex3f(sx + 3.0f, sy, sz); glVertex3f(sx + 5.0f, sy, sz + splashHeight);
 				}
 			}
+			else if (waterTrial)
+			{
+				// Three droplets follow short arcs from the actual terrain impact.
+				const float phase = ServerWeatherHash01(hit.born + i * 137U) * 6.2831853f;
+				for (int drop = 0; drop < 3; ++drop)
+				{
+					const float angle = phase + drop * 2.0943951f;
+					const float vx = cosf(angle) * (32.f + drop * 14.f);
+					const float vy = sinf(angle) * (32.f + drop * 14.f);
+					const float launch = 106.f + drop * 19.f;
+					const float tail = fmaxf(0.f, age - 0.026f);
+					const float height = age * (launch - 720.f * age);
+					if (height <= 0.f) continue;
+					glColor4f(0.59f, 0.74f, 0.88f, fade * intensity * rainImpactStrength * 0.18f);
+					glVertex3f(sx + vx * tail, sy + vy * tail, sz + tail * (launch - 720.f * tail));
+					glColor4f(0.84f, 0.93f, 1.f, fade * intensity * rainImpactStrength);
+					glVertex3f(sx + vx * age, sy + vy * age, sz + height);
+				}
+			}
 			else
 			{
 				glVertex3f(sx + spread, sy, sz); glVertex3f(sx + diagonal, sy + diagonal, sz);
@@ -1071,7 +1157,7 @@ namespace
 				glVertex3f(sx - spread, sy, sz); glVertex3f(sx - diagonal, sy - diagonal, sz);
 				glVertex3f(sx, sy - spread, sz); glVertex3f(sx + diagonal, sy - diagonal, sz);
 			}
-			if (!hit.water && age < 0.08f)
+			if (!waterTrial && !hit.water && age < 0.08f)
 			{
 				glVertex3f(sx - 2.0f, sy, sz); glVertex3f(sx - 4.0f, sy, sz + fade * 12.0f);
 				glVertex3f(sx + 2.0f, sy, sz); glVertex3f(sx + 4.0f, sy, sz + fade * 12.0f);
@@ -1080,6 +1166,112 @@ namespace
 		glEnd();
 		glPopAttrib();
 	}
+
+		// Optional wind-swept sand for Tarkan. Anchor ripples to world cells, not the camera.
+	bool IsLooseTarkanSand(float x, float y)
+	{
+		if (x < 0.f || y < 0.f || x >= (TERRAIN_SIZE - 1) * TERRAIN_SCALE ||
+			y >= (TERRAIN_SIZE - 1) * TERRAIN_SCALE) return false;
+		const int index = TERRAIN_INDEX_REPEAT((int)(x / TERRAIN_SCALE), (int)(y / TERRAIN_SCALE));
+		if (TerrainWall[index] & (TW_NOGROUND | TW_WATER)) return false;
+		const int tile = TerrainMappingLayer2[index] != 255 && TerrainMappingAlpha[index] > 0.5f
+			? TerrainMappingLayer2[index] : TerrainMappingLayer1[index];
+		return tile >= 0 && (tile <= 4 || (tile >= 7 && tile <= 10));
+	}
+
+	void RenderTarkanSandDrift()
+	{
+		if (World != WD_8TARKAN || !Hero) return;
+		const DWORD tick = GetTickCount();
+		static DWORD readAt = 0, last = 0;
+		static int strength = 0;
+		static float clock = 0.f;
+		if (!readAt || tick - readAt >= 2000)
+		{
+			readAt = tick;
+			strength = GetPrivateProfileIntA("WorldVisual", "TarkanSandDrift", 2, ".\\config.ini");
+		}
+		if (strength <= 0) return;
+		if (last) clock += (std::min)(tick - last, 100UL) * 0.001f;
+		last = tick;
+		const float hx = Hero->Object.Position[0], hy = Hero->Object.Position[1];
+		const float dust = (std::min)(1.f, g_AtmosphereDust);
+		const float opacity = (strength == 1 ? .64f : 1.f) * (1.f + dust * .85f);
+		const float spacing = 184.f;
+		const int cx = (int)floorf(hx / spacing), cy = (int)floorf(hy / spacing);
+		const int range = strength == 1 ? 3 : 4;
+		glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_CURRENT_BIT);
+		glDisable(GL_TEXTURE_2D);
+		glDisable(GL_LIGHTING);
+		glDisable(GL_ALPHA_TEST);
+		glDisable(GL_CULL_FACE);
+		glEnable(GL_DEPTH_TEST);
+		glDepthMask(GL_FALSE);
+		glEnable(GL_BLEND);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glBegin(GL_TRIANGLES);
+		for (int ty = cy - range; ty <= cy + range; ++ty)
+		for (int tx = cx - range; tx <= cx + range; ++tx)
+		{
+			const unsigned seed = unsigned(tx) * 73856093u ^ unsigned(ty) * 19349663u;
+			const float phase = fmodf(clock * (.21f + .12f * ServerWeatherHash01(seed + 17)) +
+				ServerWeatherHash01(seed + 29), 1.f);
+			const float x = (tx + phase) * spacing;
+			const float y = (ty + ServerWeatherHash01(seed + 41)) * spacing + 0.17f * phase * spacing;
+			const float dx = x - hx, dy = y - hy;
+			const float fade = 1.f - (dx*dx + dy*dy) / (range * range * spacing * spacing);
+			if (fade <= 0.f || !IsLooseTarkanSand(x, y)) continue;
+			const float envelope = sinf(phase * 3.14159265f) * fade * opacity;
+			const float width = 13.f + 23.f * ServerWeatherHash01(seed + 53);
+			const float length = 136.f + 188.f * ServerWeatherHash01(seed + 63);
+			bool valid = false;
+			float px = 0.f, py = 0.f, pz = 0.f, pw = 0.f, pa = 0.f;
+			for (int j = 0; j <= 8; ++j)
+			{
+				const float t = j * .125f;
+				const float sx = x - length * t;
+				const float sy = y - .17f * length * t + sinf(t * 6.f + clock * 1.6f + seed % 20) * t * 6.f;
+				if (!IsLooseTarkanSand(sx, sy)) { valid = false; continue; }
+				const float z = RequestTerrainHeight(sx, sy) + 2.4f + t * 1.8f;
+				const float w = width * (.35f + .9f * t);
+				const float a = envelope * sinf(3.14159265f * t) * .149f;
+				if (valid && fabsf(pz - z) < 12.f)
+				{
+					// Windblown streaks taper at the ends and fade out at both sides.
+					for (int sign = -1; sign <= 1; sign += 2)
+					{
+						auto edge = [&](float u, float v, float h, float widthAtPoint) {
+							glColor4f(.98f, .78f, .44f, 0.f);
+							glVertex3f(u, v + sign * widthAtPoint, h);
+						};
+						auto core = [&](float u, float v, float h, float alpha) {
+							glColor4f(1.f, .83f, .57f, alpha);
+							glVertex3f(u, v, h);
+						};
+						core(px,py,pz,pa); edge(px,py,pz,pw); core(sx,sy,z,a);
+						edge(px,py,pz,pw); edge(sx,sy,z,w); core(sx,sy,z,a);
+					}
+					// Uneven ribbons of grains lift briefly above the surface and settle.
+					for (int k = 0; k < 3; ++k)
+					{
+						const unsigned stream = seed + k * 109u + j * 31u;
+						const float crosswind = (ServerWeatherHash01(stream) - .5f) * w * 1.55f;
+						const float hop = 1.f + 3.5f * fabsf(sinf(clock * 4.5f + float(stream % 89)));
+						const float size = 1.4f + ServerWeatherHash01(stream + 7u) * 2.8f;
+						glColor4f(1.f, .86f, .61f, a * 1.6f);
+						glVertex3f(sx, sy + crosswind, z + hop);
+						glVertex3f(sx + size, sy + crosswind + .4f, z + hop + .25f);
+						glColor4f(1.f, .86f, .61f, 0.f);
+						glVertex3f(sx - size, sy + crosswind + 1.5f, z + hop - .25f);
+					}
+				}
+				px = sx; py = sy; pz = z; pw = w; pa = a; valid = true;
+			}
+		}
+		glEnd();
+		glPopAttrib();
+	}
+
 
 	void RenderServerSandstorm()
 	{
@@ -1343,6 +1535,206 @@ namespace
 		EndBitmap();
 	}
 
+	// Medidas relativas ao centro da marca. X positivo aponta para fora do pe.
+	enum class Sole { Light, Boot, Paw, Hoof, Claw, Giant, None };
+
+	Sole GetTrackSole(CHARACTER* actor)
+	{
+		if (actor == Hero || actor->Object.Kind == KIND_PLAYER)
+		{
+			if (!actor->SafeZone)
+			{
+				switch (actor->Object.movementType)
+				{
+				case Movement::Fenrir: return Sole::Paw;
+				case Movement::Horse:
+				case Movement::Uniria: return Sole::Hoof;
+				case Movement::Dinorant: return Sole::None;
+				}
+				if (actor->Wing.Type != -1) return Sole::None;
+			}
+			const int boots = actor->BodyPart[BODYPART_BOOTS].Type;
+			return boots == -1 || boots == MODEL_BODY_BOOTS + actor->GetSkinModelIndex()
+				? Sole::Light : Sole::Boot;
+		}
+
+		switch (actor->MonsterIndex)
+		{
+		case 11: case 24: case 25: case 36: case 39: case 44: case 79:
+			return Sole::None; // Fantasmas, verme e voadores
+		case 1: case 5: case 60: case 62: // Hounds, Bloody Wolf, Mutant
+			return Sole::Paw;
+		case 0: case 4: case 8: case 41: case 497:
+			return Sole::Hoof;
+		case 2: case 22: case 23: case 38: case 43: case 58: case 59: case 67: case 82:
+			return Sole::Claw;
+		case 7: case 19: case 20: case 32: case 53: case 87: case 495:
+			return Sole::Giant;
+		default:
+			return Sole::Boot;
+		}
+	}
+
+	struct SurfaceTrack
+	{
+		float x, y, z, rightX, rightY, width, length;
+		float drag, pressure, slopeX, slopeY;
+		DWORD born;
+		Sole sole;
+	};
+
+	// Faixas entre duas alturas da sola. Cada faixa forma dois triangulos.
+	struct TrackStrip { float y0, left0, right0, y1, left1, right1; };
+
+	void DrawTrack(const SurfaceTrack& mark)
+	{
+		static const TrackStrip light[] = {
+			{-48,-12,16, -39,-23,26}, {-39,-23,26, -16,-22,29},
+			{-16,-22,29,  2,-12,36}, {2,-12,36, 26,-40,41},
+			{26,-40,41, 41,-39,22}, {41,-39,22, 50,-26,-4}
+		};
+		static const TrackStrip boot[] = {
+			{-50,-25,24, -44,-37,36}, {-44,-37,36,-19,-37,36},
+			{-13,-18,34, -2,-28,43}, {3,-38,45,23,-47,44},
+			{28,-46,42,42,-40,31}, {42,-40,31,50,-23,12}
+		};
+		static const TrackStrip paw[] = {
+			{-40,-31,33,-29,-44,43}, {-29,-44,43,-12,-33,31},
+			{-12,-33,31,5,-14,12},
+			{3,-49,-32,21,-48,-28}, {21,-48,-28,30,-40,-34},
+			{16,-24,-3,39,-24,-5}, {39,-24,-5,48,-18,-11},
+			{15,3,23,37,5,24}, {37,5,24,46,12,19},
+			{1,31,48,21,28,47}, {21,28,47,28,33,40}
+		};
+		static const TrackStrip hoof[] = {
+			{-37,-41,-19,7,-49,-28}, {-37,19,41,7,28,49},
+			{7,-49,-28,27,-38,-15}, {7,28,49,27,15,38},
+			{27,-38,38,43,-19,19}
+		};
+		static const TrackStrip claw[] = {
+			{-41,-14,18,-14,-38,36}, {-14,-38,36,1,-22,20},
+			{-3,-43,-27,33,-47,-47}, {6,-13,10,50,-8,-8}, {-4,23,42,29,47,47}
+		};
+		static const TrackStrip giant[] = {
+			{-46,-15,20,-30,-35,41}, {-30,-35,41,3,-26,46},
+			{3,-26,46,16,-46,37}, {21,-49,-19,43,-39,-22},
+			{23,-14,10,41,-10,8}, {19,16,36,34,19,31}, {11,39,49,23,40,48}
+		};
+		auto vertex = [&](float x, float y) {
+			const float lateral = x * mark.width;
+			const float forward = y * mark.length;
+			const float dx = mark.rightX*lateral + mark.rightY*forward;
+			const float dy = mark.rightY*lateral - mark.rightX*forward;
+			glVertex3f(mark.x + dx, mark.y + dy, mark.z + dx*mark.slopeX + dy*mark.slopeY);
+		};
+		auto draw = [&](const auto& strips) {
+			for (const TrackStrip& s : strips)
+			{
+				vertex(s.left0, s.y0); vertex(s.right0, s.y0); vertex(s.left1, s.y1);
+				vertex(s.left1, s.y1); vertex(s.right0, s.y0); vertex(s.right1, s.y1);
+			}
+		};
+		switch (mark.sole)
+		{
+		case Sole::Light: draw(light); break;
+		case Sole::Boot: draw(boot); break;
+		case Sole::Paw: draw(paw); break;
+		case Sole::Hoof: draw(hoof); break;
+		case Sole::Claw: draw(claw); break;
+		case Sole::Giant: draw(giant); break;
+		case Sole::None: break;
+		}
+	}
+
+	// Track coverage follows the blended terrain, even on the edge of a street.
+	float DeviasPowderDepth(float x, float y)
+	{
+		if (x < 0 || y < 0 || x >= (TERRAIN_SIZE-1)*TERRAIN_SCALE || y >= (TERRAIN_SIZE-1)*TERRAIN_SCALE)
+			return 0.f;
+		const int col = int(x/TERRAIN_SCALE), row = int(y/TERRAIN_SCALE);
+		const int i = TERRAIN_INDEX_REPEAT(col, row);
+		if (TerrainWall[i] & (TW_WATER | TW_NOGROUND)) return 0.f;
+		auto depth = [](int tile) {
+			if (tile == 0) return 1.f;
+			if (tile == 1) return .52f;
+			if (tile == 7) return .28f;
+			return 0.f;
+		};
+		const float base = depth(TerrainMappingLayer1[i]);
+		const int layer = TerrainMappingLayer2[i];
+		if (layer == 255) return base;
+		const float u = x/TERRAIN_SCALE-col, v = y/TERRAIN_SCALE-row;
+		const float a = TerrainMappingAlpha[i]*(1-u) + TerrainMappingAlpha[i+1]*u;
+		const float b = TerrainMappingAlpha[i+TERRAIN_SIZE]*(1-u) + TerrainMappingAlpha[i+TERRAIN_SIZE+1]*u;
+		return base + (depth(layer)-base)*(a+(b-a)*v);
+	}
+
+	void DrawDeviasStep(const SurfaceTrack& mark, float age, float fade)
+	{
+		// Soft snow piles up around the cut. Packed snow leaves a shallower blue print.
+		const float pressure = mark.pressure;
+		const float edge = fminf(1.f,pressure) * fade * fade;
+		SurfaceTrack rim = mark;
+		rim.width *= 1.f + .23f*pressure;
+		rim.length *= 1.f + .13f*pressure;
+		rim.x -= 1.6f*pressure;
+		rim.y += 1.25f*pressure;
+		glColor4f(.99f, 1.f, 1.f, .78f*edge);
+		DrawTrack(rim);
+		rim.x += 2.4f*pressure;
+		rim.y -= 2.1f*pressure;
+		rim.width = mark.width*1.06f;
+		rim.length = mark.length*1.04f;
+		glColor4f(.11f, .22f, .36f, .53f*fade);
+		DrawTrack(rim);
+		glColor4f(.31f, .48f, .66f, fade*(.30f+.43f*pressure));
+		DrawTrack(mark);
+		SurfaceTrack core = mark;
+		core.width *= .80f;
+		core.length *= .85f;
+		core.x -= 1.1f;
+		core.y += 1.1f;
+		glColor4f(.80f, .91f, 1.f, .48f*fade);
+		DrawTrack(core);
+
+		// Packed heel smears and short-lived particles share a fixed seed per step.
+		const float width = fabsf(mark.width);
+		auto point = [&](float across, float along, float height) {
+			const float x = mark.rightX*across + mark.rightY*along;
+			const float y = mark.rightY*across - mark.rightX*along;
+			glVertex3f(mark.x+x, mark.y+y, mark.z+x*mark.slopeX+y*mark.slopeY+height);
+		};
+		if (mark.drag > 0.f)
+		{
+			glColor4f(.34f, .50f, .67f, .34f*edge);
+			point(-width*.29f,-mark.length*.34f,0.f);
+			point( width*.29f,-mark.length*.34f,0.f);
+			glColor4f(.72f, .84f, 1.f, 0.f);
+			point(width*.12f,-mark.length*.5f-mark.drag,0.f);
+		}
+		if (age > 1.f && edge < .06f) return;
+		const int count = 5 + int(pressure*11.f);
+		for (int j=0; j<count; ++j)
+		{
+			const unsigned seed = mark.born + j*397u + unsigned(mark.x*11);
+			const float r = ServerWeatherHash01(seed);
+			const float side = (j&1) ? 1.f : -1.f;
+			const float spread = ServerWeatherHash01(seed+1);
+			const float flight = .19f + .26f*r;
+			const float t = fminf(1.f,age/flight);
+			const float size = (.65f+spread*1.65f)*fminf(1.7f,width/16.f);
+			const float across = side*(width*.37f + t*(2.f+spread*16.f)*pressure);
+			const float along = (r-.5f)*mark.length - t*(mark.drag+5.f)*spread;
+			const float z = 4.f*t*(1.f-t)*(6.f+22.f*pressure)*(.45f+.55f*r);
+			const float alpha = (.67f*(1.f-t)+.31f*edge)*fade;
+			glColor4f(.66f,.79f,.96f,alpha);
+			point(across-size,along-size,z);
+			point(across+size,along,z);
+			glColor4f(1.f,1.f,1.f,alpha);
+			point(across,along+size,z+1.4f*size);
+		}
+	}
+
 	void UpdateAndRenderSurfaceTracks()
 	{
 		static DWORD lastOptionRead = 0;
@@ -1357,101 +1749,130 @@ namespace
 		const bool snow = World == WD_2DEVIAS;
 		const bool sand = World == WD_8TARKAN;
 		if (!snow && !sand) return;
-		struct SurfaceTrack { float x, y, z, angle, width, length; DWORD born; };
-		static SurfaceTrack tracks[96] = {};
-		static int nextTrack = 0, previousWorld = -1, nextFoot = 0;
-		static bool anchored = false;
-		static float anchorX = 0.0f, anchorY = 0.0f;
-		struct MonsterTrackAnchor { float x, y; bool valid; bool nextFoot; };
-		static MonsterTrackAnchor monsterAnchors[MAX_CHARACTERS_CLIENT] = {};
-		static DWORD lastMonsterUpdate = 0;
+		struct TrackAnchor
+		{
+			float x, y;
+			int key;
+			Sole sole;
+			bool valid, right;
+		};
+		static SurfaceTrack tracks[192] = {};
+		const int capacity = snow ? 192 : 96;
+		static int heroSlot = 0;
+		static TrackAnchor heroAnchor = {};
+		static TrackAnchor nearby[MAX_CHARACTERS_CLIENT] = {};
+		static int nextTrack = 0, previousWorld = -1;
+		static DWORD lastUpdate = 0;
 		if (previousWorld != World)
 		{
 			memset(tracks, 0, sizeof(tracks));
-			memset(monsterAnchors, 0, sizeof(monsterAnchors));
+			memset(nearby, 0, sizeof(nearby));
 			previousWorld = World;
-			anchored = false;
+			nextTrack = heroSlot = 0;
+			heroAnchor.valid = false;
 		}
-		const float hx = Hero->Object.Position[0];
-		const float hy = Hero->Object.Position[1];
-		if (!anchored)
+
+		const float hx = Hero->Object.Position[0], hy = Hero->Object.Position[1];
+		auto step = [&](CHARACTER* actor, TrackAnchor& anchor) -> bool
 		{
-			anchorX = hx; anchorY = hy; anchored = true;
-		}
-		const float dx = hx - anchorX, dy = hy - anchorY;
-		const float distance2 = dx * dx + dy * dy;
-		const bool heroFlying = (!Hero->SafeZone && Hero->Wing.Type != -1) ||
-			Hero->Object.movementType == Movement::Dinorant ||
-			Hero->Object.movementType == Movement::Uniria;
-		if (distance2 > 42.0f * 42.0f)
-		{
-			anchorX = hx; anchorY = hy;
-			const float ground = RequestTerrainHeight(hx, hy);
-			if (!heroFlying && distance2 < 220.0f * 220.0f &&
-				fabsf(Hero->Object.Position[2] - ground) < 75.0f)
+			const float x = actor->Object.Position[0], y = actor->Object.Position[1];
+			const Sole sole = GetTrackSole(actor);
+			if (sole == Sole::None)
 			{
-				const float angle = Hero->Object.Angle[2] * 3.14159265f / 180.0f;
-				const float side = nextFoot ? 1.0f : -1.0f;
-				nextFoot ^= 1;
-				SurfaceTrack& mark = tracks[nextTrack];
-				mark.x = hx + cosf(angle) * side * 8.0f;
-				mark.y = hy + sinf(angle) * side * 8.0f;
-				mark.z = RequestTerrainHeight(mark.x, mark.y) + 2.5f;
-				mark.angle = angle;
-				mark.width = sand ? 17.0f : 18.0f;
-				mark.length = sand ? 28.0f : 30.0f;
-				mark.born = tick;
-				nextTrack = (nextTrack + 1) % 96;
+				anchor.valid = false;
+				return false;
 			}
-		}
-		// Mobs e chefes proximos deixam marcas na mesma neve/areia.
-		// A varredura e limitada a cada 150 ms e no maximo 12 marcas por ciclo.
-		if (tick - lastMonsterUpdate >= 150)
+			if (!anchor.valid || anchor.key != actor->Key || anchor.sole != sole)
+			{
+				anchor = { x, y, actor->Key, sole, true, false };
+				return false;
+			}
+			const float dx = x - anchor.x, dy = y - anchor.y;
+			const float moved = dx * dx + dy * dy;
+			const bool running = snow && actor->Run >= 40;
+			const float distance = snow ? (running ? 48.f : 33.f) : 42.f;
+			if (moved < distance * distance) return false;
+			anchor.x = x;
+			anchor.y = y;
+			if (moved > 220.0f * 220.0f || IsServerWaterSurface(x, y)) return false;
+			if (fabsf(actor->Object.Position[2] - RequestTerrainHeight(x, y)) > 75.0f) return false;
+
+			float size = fminf(fmaxf(actor->Object.Scale, 0.7f), 2.4f);
+			if (sole == Sole::Giant) size *= 1.35f;
+			if (sole == Sole::Paw && actor->Object.Kind == KIND_PLAYER) size *= 1.65f;
+			if (sole == Sole::Hoof && actor->Object.Kind == KIND_PLAYER) size *= 1.25f;
+			const float side = anchor.right ? 1.0f : -1.0f;
+			anchor.right = !anchor.right;
+			const float stride = (sole == Sole::Paw || sole == Sole::Hoof) ? 14.0f : 8.0f;
+			const float inverseDistance = 1.0f / sqrtf(moved);
+			const float unit = size * inverseDistance;
+			SurfaceTrack mark = {};
+			mark.x = x - dy * unit * side * stride;
+			mark.y = y + dx * unit * side * stride;
+			if (IsServerWaterSurface(mark.x, mark.y)) return false;
+			if (sand && !IsLooseTarkanSand(mark.x, mark.y)) return false;
+			const float depth = snow ? DeviasPowderDepth(mark.x, mark.y) : 0.f;
+			if (snow && depth < .12f) return false;
+			mark.z = RequestTerrainHeight(mark.x, mark.y) + 2.5f;
+			mark.rightX = -dy * inverseDistance;
+			mark.rightY = dx * inverseDistance;
+			mark.sole = sole;
+			const float scale = size * (sand ? 0.0094f : 0.01f);
+			mark.width = (sole == Sole::Light ? 15.0f : sole == Sole::Boot ? 18.0f : 26.0f) * scale * side;
+			mark.length = (sole == Sole::Hoof ? 24.0f : sole == Sole::Light ? 27.0f : 30.0f) * scale;
+			if (sand)
+			{
+				// Store a short scuff behind the contact point, following the travel vector.
+				const float drag = (sole == Sole::Hoof || sole == Sole::Paw ? .52f : .90f) * mark.length;
+				const float bx = mark.x - mark.rightY * drag, by = mark.y + mark.rightX * drag;
+				if (IsLooseTarkanSand(bx, by) && fabsf(RequestTerrainHeight(bx, by) - mark.z) < 9.f)
+					mark.drag = drag;
+			}
+			if (snow)
+			{
+				const bool mount = sole == Sole::Hoof || sole == Sole::Paw;
+				const float weight = (mount || sole == Sole::Giant) ? 1.23f : sole == Sole::Light ? .73f : 1.f;
+				mark.pressure = fminf(1.38f, depth*weight*(running ? 1.22f : .88f));
+				mark.drag = mark.length * mark.pressure * (running ? .85f : .26f);
+				mark.slopeX = (RequestTerrainHeight(mark.x+9.f,mark.y)-RequestTerrainHeight(mark.x-9.f,mark.y))/18.f;
+				mark.slopeY = (RequestTerrainHeight(mark.x,mark.y+9.f)-RequestTerrainHeight(mark.x,mark.y-9.f))/18.f;
+				if (fabsf(mark.slopeX)+fabsf(mark.slopeY)>1.65f) return false;
+			}
+			mark.born = tick;
+			// Reserve the last 64 snow prints for the local character in crowded areas.
+			if (snow && actor == Hero)
+			{
+				tracks[128 + heroSlot] = mark;
+				heroSlot = (heroSlot + 1) % 64;
+			}
+			else
+			{
+				tracks[nextTrack] = mark;
+				nextTrack = (nextTrack + 1) % (snow ? 128 : 96);
+			}
+			return true;
+		};
+
+		step(Hero, heroAnchor);
+		// Mantem o limite de 12 marcas proximas por ciclo.
+		if (tick - lastUpdate >= 150)
 		{
-			lastMonsterUpdate = tick;
+			lastUpdate = tick;
 			int added = 0;
 			for (int i = 0; i < MAX_CHARACTERS_CLIENT && added < 12; ++i)
 			{
-				CHARACTER* monster = gmCharacters->GetCharacter(i);
-				MonsterTrackAnchor& anchor = monsterAnchors[i];
-				if (monster == nullptr || !monster->Object.Live || monster->Object.Kind != KIND_MONSTER)
+				CHARACTER* actor = gmCharacters->GetCharacter(i);
+				if (!actor || actor == Hero || !actor->Object.Live ||
+					(actor->Object.Kind != KIND_MONSTER && actor->Object.Kind != KIND_PLAYER))
 				{
-					anchor.valid = false;
+					nearby[i].valid = false;
 					continue;
 				}
-				const float x = monster->Object.Position[0], y = monster->Object.Position[1];
-				const float vx = x - hx, vy = y - hy;
+				const float vx = actor->Object.Position[0] - hx, vy = actor->Object.Position[1] - hy;
 				if (vx * vx + vy * vy > 650.0f * 650.0f)
-				{
-					anchor.valid = false;
-					continue;
-				}
-				if (!anchor.valid)
-				{
-					anchor.x = x; anchor.y = y; anchor.valid = true;
-					continue;
-				}
-				const float dx = x - anchor.x, dy = y - anchor.y;
-				const float moved = dx * dx + dy * dy;
-				if (moved < 42.0f * 42.0f) continue;
-				anchor.x = x; anchor.y = y;
-				if (moved > 220.0f * 220.0f || IsServerWaterSurface(x, y)) continue;
-				const float ground = RequestTerrainHeight(x, y);
-				if (fabsf(monster->Object.Position[2] - ground) > 85.0f) continue;
-				const float angle = monster->Object.Angle[2] * 3.14159265f / 180.0f;
-				const float size = fminf(fmaxf(monster->Object.Scale, 0.7f), 2.4f);
-				const float side = anchor.nextFoot ? 1.0f : -1.0f;
-				anchor.nextFoot = !anchor.nextFoot;
-				SurfaceTrack& mark = tracks[nextTrack];
-				mark.x = x + cosf(angle) * side * 8.0f * size;
-				mark.y = y + sinf(angle) * side * 8.0f * size;
-				mark.z = RequestTerrainHeight(mark.x, mark.y) + 2.5f;
-				mark.angle = angle;
-				mark.width = (sand ? 17.0f : 18.0f) * size;
-				mark.length = (sand ? 28.0f : 30.0f) * size;
-				mark.born = tick;
-				nextTrack = (nextTrack + 1) % 96;
-				++added;
+					nearby[i].valid = false;
+				else if (step(actor, nearby[i]))
+					++added;
 			}
 		}
 		glPushAttrib(GL_ALL_ATTRIB_BITS);
@@ -1462,27 +1883,46 @@ namespace
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		glEnable(GL_DEPTH_TEST);
 		glDepthMask(GL_FALSE);
+		if (snow) glDisable(GL_ALPHA_TEST);
 		glBegin(GL_TRIANGLES);
-		for (int i = 0; i < 96; ++i)
+		for (int i = 0; i < capacity; ++i)
 		{
 			const SurfaceTrack& mark = tracks[i];
-			if (mark.born == 0 || tick - mark.born >= 34000) continue;
+			const DWORD lifetime = sand ? 16000u : 34000u;
+			if (mark.born == 0 || tick - mark.born >= lifetime) continue;
 			const float mx = mark.x - hx, my = mark.y - hy;
 			if (mx * mx + my * my > 900.0f * 900.0f) continue;
-			const float fade = 1.0f - (tick - mark.born) / 34000.0f;
-			if (snow) glColor4f(0.16f, 0.20f, 0.28f, fade * 0.42f);
-			else glColor4f(0.26f, 0.17f, 0.09f, fade * 0.36f);
-			const float rightX = cosf(mark.angle), rightY = sinf(mark.angle);
-			const float forwardX = sinf(mark.angle), forwardY = -cosf(mark.angle);
-			for (int part = 0; part < 10; ++part)
+			const float fade = 1.0f - (tick - mark.born) / float(lifetime);
+			if (snow)
 			{
-				const float a = part * 6.2831853f / 10.0f;
-				const float b = (part + 1) * 6.2831853f / 10.0f;
-				const float ax = cosf(a) * mark.width * 0.5f, ay = sinf(a) * mark.length * 0.5f;
-				const float bx = cosf(b) * mark.width * 0.5f, by = sinf(b) * mark.length * 0.5f;
-				glVertex3f(mark.x, mark.y, mark.z);
-				glVertex3f(mark.x + rightX * ax + forwardX * ay, mark.y + rightY * ax + forwardY * ay, mark.z);
-				glVertex3f(mark.x + rightX * bx + forwardX * by, mark.y + rightY * bx + forwardY * by, mark.z);
+				DrawDeviasStep(mark, (tick-mark.born)*.001f, fade);
+				continue;
+			}
+			// Sunlit displaced lip, shadowed impression, then the two tapering heel grooves.
+			SurfaceTrack lip = mark;
+			lip.x += 1.35f;
+			lip.y -= 1.15f;
+			lip.width *= 1.12f;
+			lip.length *= 1.07f;
+			glColor4f(.99f, .79f, .50f, fade * .42f);
+			DrawTrack(lip);
+			glColor4f(.19f, .106f, .05f, fade * .64f);
+			DrawTrack(mark);
+			if (mark.drag > 0.f)
+			{
+				auto trench = [&](float side, float t, float alpha) {
+					const float along = -.32f * mark.length - mark.drag * t;
+					const float lateral = side * mark.width * (.19f + .10f * t);
+					glColor4f(.23f, .132f, .062f, alpha * fade * fade);
+					glVertex3f(mark.x + mark.rightX * lateral + mark.rightY * along,
+						mark.y + mark.rightY * lateral - mark.rightX * along, mark.z);
+				};
+				for (int sign = -1; sign <= 1; sign += 2)
+				{
+					trench(sign - .48f, 0.f, .38f);
+					trench(sign + .48f, 0.f, .38f);
+					trench(sign + .26f, 1.f, 0.f);
+				}
 			}
 		}
 		glEnd();
@@ -1579,7 +2019,7 @@ namespace
 			(float)x, (float)y, (float)width, (float)height,
 			0.f, 0.f, 340.0f / 512.0f, 96.0f / 128.0f, true, true, 0.f);
 
-		g_pRenderText->SetFont(g_hFontBold);
+		g_pRenderText->SetFont(GetReadableInterfaceFont(true));
 		g_pRenderText->SetBgColor(0, 0, 0, 0);
 		g_pRenderText->SetTextColor(232, 190, 91, 255);
 		g_pRenderText->RenderFont(x + 5, y + 11, "S", 22, 12, RT3_SORT_CENTER);
@@ -1587,7 +2027,7 @@ namespace
 			g_pRenderText->SetTextColor(255, 238, 196, 255);
 		else
 			g_pRenderText->SetTextColor(245, 229, 202, 255);
-		g_pRenderText->SetFont(g_hFont);
+		g_pRenderText->SetFont(GetReadableInterfaceFont(false));
 		g_pRenderText->RenderFont(x + 31, y + 12, clockLabel, 94, 11, RT3_SORT_CENTER);
 	}
 
@@ -1655,6 +2095,11 @@ void GetServerVisualSunDirection(float& x, float& y, float& z)
 	x = g_AtmosphereSunDirX;
 	y = g_AtmosphereSunDirY;
 	z = g_AtmosphereSunDirZ;
+}
+
+bool IsDeviasWinterLookActive()
+{
+    return UseDeviasWinterLook();
 }
 
 void GetServerAtmosphereVisual(float& hour, float& rain, float& storm, float& dust, float& snow, float& fog)
@@ -3242,15 +3687,25 @@ bool NewRenderLogInScene(HDC hDC)
 			BeginBitmap();
 			Width = (320.0);
 			Height = (325.0);
-			RenderNoBitmap(BITMAP_LOG_IN + 9, 0, 25.0, Width, Height, 0.0, 0.0, 511.75f / 512.f, 512.f / 512.f);
-			RenderNoBitmap(BITMAP_LOG_IN + 10, Width, 25.0, Width, Height, 0.0, 0.0, 511.75f / 512.f, 512.f / 512.f);
+			const float skyInset = (gmProtect->LookAndFeel == 2 && gmProtect->SceneLogin == 2) ? 0.5f / 512.f : 0.f;
+			const float skyWidth = skyInset > 0.f ? 1.f - 2.f * skyInset : 511.75f / 512.f;
+			const float skyHeight = 1.f - 2.f * skyInset;
+			RenderNoBitmap(BITMAP_LOG_IN + 9, 0, 25.0, Width, Height, skyInset, skyInset, skyWidth, skyHeight);
+			RenderNoBitmap(BITMAP_LOG_IN + 10, Width, 25.0, Width, Height, skyInset, skyInset, skyWidth, skyHeight);
 			EndBitmap();
 		}
 
 		Width = ((float)GetScreenWidth() / GetWindowsX);
 
 		glClearColor(0.f, 0.f, 0.f, 1.f);
+		const float savedFarPlane = CameraViewFar;
+		if (gmProtect->LookAndFeel == 2 && gMapManager->currentMap == WD_55LOGINSCENE)
+		{
+			// Keep the far clip beyond the back of the 256-tile login map.
+			CameraViewFar = (std::max)(CameraViewFar, 26500.f);
+		}
 		BeginOpengl(0, 25, 640, 430);
+		CameraViewFar = savedFarPlane;
 		CreateFrustrum(Width, pos);
 
 		if (!CUIMng::Instance().m_CreditWin.IsShow())
@@ -3285,7 +3740,17 @@ bool NewRenderLogInScene(HDC hDC)
 		EndSprite();
 		BeginBitmap();
 
-		if (CCameraMove::GetInstancePtr()->IsTourMode())
+		if (gmProtect->LookAndFeel == 2 && gmProtect->SceneLogin == 2)
+		{
+			// World 55 has no camera tour. Anchor the emblem above the login panel.
+			if (!CUIMng::Instance().m_CreditWin.IsShow() && Bitmaps.FindTexture(BITMAP_LOG_IN + 16))
+			{
+				EnableAlphaTest();
+				glColor4f(1.f, 1.f, 1.f, 1.f);
+				RenderBitmap(BITMAP_LOG_IN + 16, AddMiddleX() + 320.f - 140.f, 43.f, 280.f, 140.f);
+			}
+		}
+		else if (CCameraMove::GetInstancePtr()->IsTourMode())
 		{
 			if (gmProtect->SceneLogin == 3)
 			{
@@ -3404,17 +3869,57 @@ void LoadingScene(HDC hDC)
 		rUIMng.m_pLoadingScene->Create();
 	}
 
-	FogEnable = false;
-	BeginOpengl();
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	BeginBitmap();
+	const int look = GMProtect->LookAndFeelType();
+	const bool showProgress = (look == 0 || look == 4 || (Look2Matrix::Active() && Look2Matrix::Current().loadingProgress));
+	const auto renderEntry = [&](float progress)
+	{
+		FogEnable = false;
+		BeginOpengl();
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		BeginBitmap();
 
-	rUIMng.m_pLoadingScene->Render();
+		rUIMng.m_pLoadingScene->Render();
 
-	EndBitmap();
-	EndOpengl();
-	glFlush();
-	SwapBuffers(hDC);
+		if (showProgress)
+		{
+			const float width = WindowWidth * 0.46f;
+			const float x = (WindowWidth - width) * 0.5f;
+			const float y = WindowHeight * 0.92f;
+			const float height = WindowHeight * 0.012f;
+
+			glColor4f(0.42f, 0.31f, 0.16f, 1.0f);
+			RenderColor(x - 2.0f, y - 2.0f, width + 4.0f, height + 4.0f, 0.0f, 0, false);
+			glColor4f(0.06f, 0.05f, 0.04f, 1.0f);
+			RenderColor(x, y, width, height, 0.0f, 0, false);
+			glColor4f(0.88f, 0.57f, 0.19f, 1.0f);
+			RenderColor(x, y, width * progress, height, 0.0f, 0, false);
+			EndRenderColor();
+			glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+		}
+
+		EndBitmap();
+		EndOpengl();
+		glFlush();
+		SwapBuffers(hDC);
+	};
+
+	renderEntry(1.0f / 3.0f);
+
+	// Load commonly encountered models before the first gameplay frame.
+	for (int model : { 0, 2, 9, 12, 16, 17, 64, 105 })
+		OpenMonsterModel(model);
+
+	if (showProgress)
+		renderEntry(2.0f / 3.0f);
+
+	for (int model : { MODEL_MERCHANT_MAN, MODEL_STORAGE, MODEL_MERCHANT_FEMALE,
+		MODEL_NPC_DEVIN, MODAL_GENS_NPC_DUPRIAN, MODEL_TIME_LIMIT_QUEST_NPC_ZAIRO })
+	{
+		OpenNpc(model);
+	}
+
+	if (showProgress)
+		renderEntry(1.0f);
 
 	SAFE_DELETE(rUIMng.m_pLoadingScene);
 
@@ -3822,6 +4327,7 @@ namespace
     struct LegacyUpdateTiming
     {
         double ObjectsMs, CharactersMs, PetsMs, EffectsMs, JointsMs, ParticlesMs;
+        double ChatMs, TerrainLightMs, UiMs, CameraMs;
     };
     LegacyUpdateTiming g_LegacyUpdateTiming = {};
 
@@ -3839,7 +4345,7 @@ namespace
 
 void MoveMainScene()
 {
-    ChatTranslationClient::Tick();
+    MeasureLegacyUpdate(g_LegacyUpdateTiming.ChatMs, []() { ChatTranslationClient::Tick(); });
 	if (!InitMainScene)
 	{
 		g_pMainFrame->ResetSkillHotKey();
@@ -3847,6 +4353,13 @@ void MoveMainScene()
 		CHARACTER* pCharacter = gmCharacters->GetCharacter(SelectedHero);
 
 		InitMainScene = true;
+		if (Look2Matrix::Active())
+		{
+			gmProtect->m_RenderCharacterName = GetPrivateProfileIntA("MatrixLook2", "PlayerNames", gmProtect->m_RenderCharacterName, ".\\config.ini") != 0;
+			CtrlToggle = Look2Matrix::Current().autoCtrl;
+			gAutoPotion.SetEnabled(Look2Matrix::Current().autoPotion);
+			if (Look2Matrix::Current().reduceMemory) SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+		}
 
 		if (pCharacter)
 		{
@@ -3913,7 +4426,7 @@ void MoveMainScene()
 
 	EarthQuake *= timepow(0.2f);
 
-	InitTerrainLight();
+	MeasureLegacyUpdate(g_LegacyUpdateTiming.TerrainLightMs, []() { InitTerrainLight(); });
 	//return;
 
 	if (gmAIController->IsRunning())
@@ -3932,7 +4445,7 @@ void MoveMainScene()
 
 		g_pPartyManager->Update();
 
-		g_pNewUISystem->Update();
+		MeasureLegacyUpdate(g_LegacyUpdateTiming.UiMs, []() { g_pNewUISystem->Update(); });
 
 		if (MouseLButton == true && false == g_pNewUISystem->CheckMouseUse() && g_dwMouseUseUIID == 0 && g_pNewUISystem->IsVisible(SEASON3B::INTERFACE_CHATINPUTBOX) == false)
 		{
@@ -3948,7 +4461,7 @@ void MoveMainScene()
 				SetFocus(gwinhandle->GethWnd());
 			}
 		}
-		MoveInterface();
+		MeasureLegacyUpdate(g_LegacyUpdateTiming.UiMs, []() { MoveInterface(); });
 		MoveTournamentInterface();
 		if (ErrorMessage != MESSAGE_LOG_OUT)
 			g_pUIManager->UpdateInput();
@@ -3996,7 +4509,7 @@ void MoveMainScene()
 		MoveHero();
 		MoveCharactersClient();
 	});
-	MoveMainCamera();
+	MeasureLegacyUpdate(g_LegacyUpdateTiming.CameraMs, []() { MoveMainCamera(); });
 	MeasureLegacyUpdate(g_LegacyUpdateTiming.PetsMs, []() {
 		ThePetProcess().UpdatePets();
 		gGoboidManager->MoveBugs();
@@ -4038,7 +4551,7 @@ void MoveMainScene()
 	if (iCurrentHour > iLastSentHour && iCurrentHour > 0)
 	{
 		char szMessage[128];
-		sprintf(szMessage, "Voc� est� jogando a %d horas. Por favor, tome um descanso.", iCurrentHour);
+		sprintf(szMessage, "Voce esta jogando ha %d hora%s. Por favor, tome um descanso.", iCurrentHour, iCurrentHour == 1 ? "" : "s");
 		g_pChatListBox->AddText("", szMessage, SEASON3B::TYPE_UNION_MESSAGE);
 
 		iLastSentHour = iCurrentHour;
@@ -4052,6 +4565,8 @@ namespace
 		double TerrainObjectsMs;
 		double TerrainOnlyMs;
 		double ObjectsOnlyMs;
+		double EffectShadowsMs;
+		double BoidsMs;
 		double CharactersMs;
 		double WorldExtrasMs;
 		double EffectsParticlesMs;
@@ -4150,6 +4665,9 @@ namespace
 
     int BeginArenaTerrainGpuSample(int stage)
     {
+        static const bool gpuTimingEnabled = GetPrivateProfileIntA("Renderer", "GpuTiming", 0, ".\\config.ini") != 0;
+        if (!gpuTimingEnabled)
+            return -1;
         if (SceneFlag != MAIN_SCENE || stage < 0 || stage >= 8 ||
             !(GLEW_VERSION_3_3 || GLEW_ARB_timer_query) ||
             !glQueryCounter || !glGetQueryObjectui64v) return -1;
@@ -4211,6 +4729,60 @@ namespace
     }
 }
 
+namespace
+{
+	void SmoothGameplayCamera(bool locked, vec3_t frustumAnchor)
+	{
+		static bool initialized = false;
+		static int previousMap = -1;
+		static vec3_t previousTarget = {};
+		static vec3_t previousHero = {};
+		static vec3_t position = {};
+
+		if (locked || !Hero || CameraTopViewEnable || g_Direction.IsDirection() ||
+			CCameraMove::GetInstancePtr()->IsTourMode())
+		{
+			initialized = false;
+			return;
+		}
+
+		vec3_t movement, cameraJump;
+		VectorSubtract(Hero->Object.Position, previousHero, movement);
+		VectorSubtract(CameraPosition, previousTarget, cameraJump);
+		VectorCopy(Hero->Object.Position, previousHero);
+		VectorCopy(CameraPosition, previousTarget);
+		constexpr float snapDistance = 2.f * TERRAIN_SCALE;
+		if (!initialized || previousMap != World ||
+			DotProduct(movement, movement) > snapDistance * snapDistance ||
+			DotProduct(cameraJump, cameraJump) > snapDistance * snapDistance)
+		{
+			VectorCopy(CameraPosition, position);
+			previousMap = World;
+			initialized = true;
+			return;
+		}
+		const float seconds = (std::min)(0.1f, (std::max)(0.f, static_cast<float>(timefac(1.f) / REFERENCE_FPS)));
+		const float horizontal = 1.f - expf(-seconds / .15f);
+		const float vertical = 1.f - expf(-seconds / .12f);
+		position[0] += (CameraPosition[0] - position[0]) * horizontal;
+		position[1] += (CameraPosition[1] - position[1]) * horizontal;
+		position[2] += (CameraPosition[2] - position[2]) * vertical;
+
+		const float dx = position[0] - CameraPosition[0];
+		const float dy = position[1] - CameraPosition[1];
+		const float lag = sqrtf(dx * dx + dy * dy);
+		constexpr float maxLag = .8f * TERRAIN_SCALE;
+		if (lag > maxLag)
+		{
+			position[0] = CameraPosition[0] + dx * maxLag / lag;
+			position[1] = CameraPosition[1] + dy * maxLag / lag;
+		}
+		frustumAnchor[0] += position[0] - CameraPosition[0];
+		frustumAnchor[1] += position[1] - CameraPosition[1];
+		VectorCopy(position, CameraPosition);
+	}
+}
+
 bool RenderMainScene()
 {
 	if (EnableMainRender == false)
@@ -4226,8 +4798,9 @@ bool RenderMainScene()
 	FogEnable = (g_pOption == NULL || g_pOption->IsFogEnabled());
 
 	vec3_t pos;
+	const bool cameraLocked = MoveMainCamera();
 
-	if (MoveMainCamera() == true)
+	if (cameraLocked)
 	{
 		VectorCopy(Hero->Object.StartPosition, pos);
 	}
@@ -4240,6 +4813,8 @@ bool RenderMainScene()
 			g_Direction.GetCameraPosition(pos);
 		}
 	}
+
+	SmoothGameplayCamera(cameraLocked || CameraFactorPtr->IsEnable(), pos);
 
 	int Width, Height;
 
@@ -4350,7 +4925,9 @@ bool RenderMainScene()
 	{
 		// Width/Height are logical MU coordinates; the FBO must match the
 		// physical drawable size used by glViewport2.
-		g_PostProcessPipeline.Resize(WindowWidth, WindowHeight);
+        GLint sceneViewport[4]={};
+        glGetIntegerv(GL_VIEWPORT,sceneViewport);
+        g_PostProcessPipeline.Resize(sceneViewport[2],sceneViewport[3]);
 		g_PostProcessPipeline.BeginFrame();
 	}
 	RenderServerVisualSky();
@@ -4414,9 +4991,15 @@ bool RenderMainScene()
 		if (!gMapManager->IsPKField() && !IsDoppelGanger2())
 			renderObjectsTimed();
 
-		RenderEffectShadows();
-		RenderBoids();
-		auto legacyStageEnd = std::chrono::steady_clock::now();
+        const auto effectShadowStart = std::chrono::steady_clock::now();
+        RenderEffectShadows();
+        const auto boidStart = std::chrono::steady_clock::now();
+        if (!Look2Matrix::Active() || Look2Matrix::Current().ambientLife) RenderBoids();
+        auto legacyStageEnd = std::chrono::steady_clock::now();
+        g_LegacyStageTiming.EffectShadowsMs =
+            std::chrono::duration<double, std::milli>(boidStart - effectShadowStart).count();
+        g_LegacyStageTiming.BoidsMs =
+            std::chrono::duration<double, std::milli>(legacyStageEnd - boidStart).count();
 		g_LegacyStageTiming.TerrainObjectsMs =
 			std::chrono::duration<double, std::milli>(legacyStageEnd - legacyStageStart).count();
 
@@ -4438,16 +5021,20 @@ bool RenderMainScene()
 		if (!CameraTopViewEnable)
 			RenderItems();
 
-		RenderFishs();
-		gGoboidManager->RenderBugs();
-		RenderLeaves();
+		if (!Look2Matrix::Active() || Look2Matrix::Current().ambientLife)
+		{
+			RenderFishs();
+			gGoboidManager->RenderBugs();
+			RenderLeaves();
+		}
 
 		if (!gMapManager->InChaosCastle())
 			if (g_pOption->GetRenderPets()) ThePetProcess().RenderPets();
 
-		RenderBoids(true);
+		if (!Look2Matrix::Active() || Look2Matrix::Current().ambientLife) RenderBoids(true);
 		RenderObjects_AfterCharacter();
         RenderLorenciaWaterReflections();
+        WaterWorld::Render();
 		legacyStageEnd = std::chrono::steady_clock::now();
 		g_LegacyStageTiming.WorldExtrasMs =
 			std::chrono::duration<double, std::milli>(legacyStageEnd - legacyStageStart).count();
@@ -4555,9 +5142,11 @@ bool RenderMainScene()
 
     const int weatherGpuSample = BeginArenaTerrainGpuSample(6);
 	auto weatherStageStart = std::chrono::steady_clock::now();
+	RenderDarkHorseGround();
 	UpdateAndRenderSurfaceTracks();
 	RenderServerSnowCover();
 	RenderServerWeatherPrecipitation();
+	RenderTarkanSandDrift();
 	RenderServerSandstorm();
 	RenderServerSnow();
 	RenderServerFog();
@@ -4647,6 +5236,53 @@ void MoveClientManager()
 		MoveJoints();
 		MoveParticles();
 	}
+}
+
+namespace
+{
+    constexpr DWORD WorkloadLogCapacity = 1792;
+    struct WorkloadLogEntry
+    {
+        DWORD length;
+        char line[WorkloadLogCapacity];
+    };
+
+    volatile LONG workloadLogPending = 0;
+
+    DWORD WINAPI AppendWorkloadLog(void* context)
+    {
+        auto* entry = static_cast<WorkloadLogEntry*>(context);
+        const HANDLE file = CreateFileA(".\\RendererWorkload.log", FILE_APPEND_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE)
+        {
+            DWORD written = 0;
+            WriteFile(file, entry->line, entry->length, &written, nullptr);
+            CloseHandle(file);
+        }
+        HeapFree(GetProcessHeap(), 0, entry);
+        InterlockedExchange(&workloadLogPending, 0);
+        return 0;
+    }
+
+    void QueueWorkloadLog(const char* line, int length)
+    {
+        // Keep at most one pending sample per client if storage is slow.
+        if (length <= 0 || length >= static_cast<int>(WorkloadLogCapacity) ||
+            InterlockedCompareExchange(&workloadLogPending, 1, 0) != 0)
+            return;
+
+        auto* entry = static_cast<WorkloadLogEntry*>(HeapAlloc(GetProcessHeap(), 0, sizeof(WorkloadLogEntry)));
+        if (entry)
+        {
+            entry->length = static_cast<DWORD>(length);
+            memcpy(entry->line, line, entry->length);
+            if (QueueUserWorkItem(AppendWorkloadLog, entry, WT_EXECUTEDEFAULT))
+                return;
+            HeapFree(GetProcessHeap(), 0, entry);
+        }
+        InterlockedExchange(&workloadLogPending, 0);
+    }
 }
 
 void MainScene(HDC hDC)
@@ -4883,8 +5519,10 @@ void MainScene(HDC hDC)
 	}
 
 	// Sample before synchronous diagnostics so logging cannot inflate WorkMs.
-	const double measuredWorkMs = std::chrono::duration<double, std::milli>(
-		std::chrono::steady_clock::now() - thread_tick).count();
+	const auto measuredWorkEnd = std::chrono::steady_clock::now();
+	const double measuredWorkMs = std::chrono::duration<double, std::milli>(measuredWorkEnd - thread_tick).count();
+    FrameLoad::Current().Observe(SceneFlag == MAIN_SCENE ? World : -1, gsteady_clock->GetLimitFps(), measuredWorkMs);
+	FrameCostProfile::Timing().workEnd = measuredWorkEnd;
 	UpdateRealRenderFPSCounter();
 
 	// Window-focused profiler.  It compares each frame with a rolling baseline
@@ -4960,7 +5598,8 @@ void MainScene(HDC hDC)
 				const char* eventName = uiProfile.VisibleWindowCount == 0 ? "CLOSE" :
 					(previousWindowCount == 0 ? "OPEN" : (stateChanged ? "CHANGE" : "SAMPLE"));
 				const double workDelta = baseline.Ready ? measuredWorkMs - baseline.WorkMs : 0.0;
-				const double budgetOverMs = measuredWorkMs > 16.6667 ? measuredWorkMs - 16.6667 : 0.0;
+				const double frameBudgetMs = 1000.0 / gsteady_clock->GetLimitFps();
+                const double budgetOverMs = (std::max)(0.0, measuredWorkMs - frameBudgetMs);
 				const DWORD topKey = uiProfile.TopWindowKeys[0];
 				const char* topName = (topKey == 0xFFFFFFFF)
 					? "None" : SEASON3B::GetNewUIInterfaceProfileName(topKey);
@@ -5049,6 +5688,19 @@ void MainScene(HDC hDC)
 		static DWORD nextWorkloadSample = 0;
 		static DWORD nextSpikeSample = 0;
 		const DWORD now = GetTickCount();
+        static const bool stagesEnabled = workloadTelemetryEnabled != 0 ||
+            GetPrivateProfileIntA("Renderer", "FrameStageLog", 0, ".\\config.ini") != 0;
+        if (stagesEnabled && SceneFlag != MAIN_SCENE && FrameCostProfile::Get().world != -1)
+            FrameCostProfile::Get() = FrameCostProfile::Window{};
+        if (stagesEnabled && SceneFlag == MAIN_SCENE)
+        {
+            FrameCostProfile::RecordWork(now, GetCurrentProcessId(), World, {
+                measuredWorkMs, frameUpdateMs, g_LegacyStageTiming.CharactersMs,
+                g_LegacyStageTiming.TerrainObjectsMs, g_LegacyStageTiming.EffectsParticlesMs,
+                g_LegacyUpdateTiming.JointsMs, g_LegacyStageTiming.InterfaceMs, presentMs,
+                g_LegacyStageTiming.TerrainOnlyMs, g_LegacyStageTiming.ObjectsOnlyMs,
+                g_LegacyStageTiming.EffectShadowsMs, g_LegacyStageTiming.BoidsMs });
+        }
 		const bool periodicSample = nextWorkloadSample == 0 ||
 			static_cast<LONG>(now - nextWorkloadSample) >= 0;
 		const bool spikeSample = measuredWorkMs > 18.0 &&
@@ -5076,9 +5728,9 @@ void MainScene(HDC hDC)
 				if (Particles[i].Live) ++liveParticles;
 
 			const double workMs = measuredWorkMs;
-			char line[1792];
+			char line[WorkloadLogCapacity];
 			const int lineLength = _snprintf_s(line, sizeof(line), _TRUNCATE,
-				"Time=%lu Scene=%d World=%d Camera3D=%d Zoom=%.2f AL_Effect=%d AL_Shadow=%d AL_Pets=%d AL_Glow=%d AL_Equipment=%d AL_Terrain=%d AL_Objects=%d AL_Particles=%d AL_RenderLevel=%d AL_ViewDistance=%d AL_TextureQuality=%d WorkMs=%.2f UpdateMs=%.2f BitmapMs=%.2f SetupMs=%.2f SceneRenderMs=%.2f PhysicsMs=%.2f PresentMs=%.2f Characters=%d Effects=%d Joints=%d Particles=%d TerrainObjectsMs=%.2f CharactersMs=%.2f WorldExtrasMs=%.2f EffectsParticlesMs=%.2f JointsMs=%.2f EffectsMs=%.2f BlursMs=%.2f SpritesParticlesMs=%.2f AfterEffectsMs=%.2f WaterMs=%.2f WeatherMs=%.2f InterfaceMs=%.2f NewUIMs=%.2f TerrainOnlyMs=%.2f ObjectsOnlyMs=%.2f TwistWeaponMs=%.2f TwistWeaponDraws=%d UpdateObjectsMs=%.2f UpdateCharactersMs=%.2f UpdatePetsMs=%.2f UpdateEffectsMs=%.2f UpdateJointsMs=%.2f UpdateParticlesMs=%.2f Spike=%d\r\n",
+				"Time=%lu Scene=%d World=%d Camera3D=%d Zoom=%.2f AL_Effect=%d AL_Shadow=%d AL_Pets=%d AL_Glow=%d AL_Equipment=%d AL_Terrain=%d AL_Objects=%d AL_Particles=%d AL_RenderLevel=%d AL_ViewDistance=%d AL_TextureQuality=%d WorkMs=%.2f UpdateMs=%.2f BitmapMs=%.2f SetupMs=%.2f SceneRenderMs=%.2f PhysicsMs=%.2f PresentMs=%.2f Characters=%d Effects=%d Joints=%d Particles=%d TerrainObjectsMs=%.2f CharactersMs=%.2f WorldExtrasMs=%.2f EffectsParticlesMs=%.2f JointsMs=%.2f EffectsMs=%.2f BlursMs=%.2f SpritesParticlesMs=%.2f AfterEffectsMs=%.2f WaterMs=%.2f WeatherMs=%.2f InterfaceMs=%.2f NewUIMs=%.2f TerrainOnlyMs=%.2f ObjectsOnlyMs=%.2f TwistWeaponMs=%.2f TwistWeaponDraws=%d UpdateObjectsMs=%.2f UpdateCharactersMs=%.2f UpdatePetsMs=%.2f UpdateEffectsMs=%.2f UpdateJointsMs=%.2f UpdateParticlesMs=%.2f UpdateChatMs=%.2f UpdateTerrainLightMs=%.2f UpdateUiMs=%.2f UpdateCameraMs=%.2f Spike=%d\r\n",
 				now, SceneFlag, World, CameraFactorPtr->IsEnable() ? 1 : 0,
 				CameraFactorPtr->CurrentCam()->zoom,
 				g_pOption->GetRenderEffect() ? 1 : 0,
@@ -5108,16 +5760,10 @@ void MainScene(HDC hDC)
 				g_LegacyUpdateTiming.ObjectsMs, g_LegacyUpdateTiming.CharactersMs,
 				g_LegacyUpdateTiming.PetsMs, g_LegacyUpdateTiming.EffectsMs,
 				g_LegacyUpdateTiming.JointsMs, g_LegacyUpdateTiming.ParticlesMs,
+				g_LegacyUpdateTiming.ChatMs, g_LegacyUpdateTiming.TerrainLightMs,
+				g_LegacyUpdateTiming.UiMs, g_LegacyUpdateTiming.CameraMs,
 				spikeSample ? 1 : 0);
-			HANDLE file = CreateFileA(".\\RendererWorkload.log", FILE_APPEND_DATA,
-				FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
-				FILE_ATTRIBUTE_NORMAL, nullptr);
-			if (file != INVALID_HANDLE_VALUE)
-			{
-				DWORD written = 0;
-				WriteFile(file, line, static_cast<DWORD>((std::max)(lineLength, 0)), &written, nullptr);
-				CloseHandle(file);
-			}
+			QueueWorkloadLog(line, lineLength);
 		}
 	}
 

@@ -779,7 +779,7 @@ public:
 	void RenderTextClipped(float iPos_x, float iPos_y, const unicode::t_char* pszText, int iBoxWidth = 0, int iBoxHeight = 0, int iSort = RT3_SORT_LEFT, OUT SIZE* lpTextSize = NULL);
 protected:
 	void WriteText(int iOffset, int iWidth, int iHeight);
-	void UploadText(int sx,int sy,int Width,int Height, bool black_out = false);
+	void UploadText(int sx,int sy,int Width,int Height, bool black_out = false, bool outline = false);
 };
 
 class CUIRenderText

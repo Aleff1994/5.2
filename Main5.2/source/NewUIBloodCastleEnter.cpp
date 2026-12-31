@@ -159,10 +159,10 @@ void CNewUIEnterBloodCastle::SetPos(int x, int y)
 {
 	m_Pos.x = x;
 	m_Pos.y = y;
-	m_EnterUITextPos.x = m_Pos.x + 3;
+	m_EnterUITextPos.x = m_Pos.x + 6;
 	m_EnterUITextPos.y = m_Pos.y + 55;
 
-	SetBtnPos(m_Pos.x + 6, m_Pos.y + 125);
+	SetBtnPos(m_Pos.x + (ENTERBC_BASE_WINDOW_WIDTH - 180) / 2, m_Pos.y + 125);
 
 	m_BtnExit.ChangeButtonInfo(m_Pos.x + 13, m_Pos.y + 392, 36, 29);
 
@@ -267,9 +267,11 @@ int CNewUIEnterBloodCastle::CheckLimitLV(int iIndex)
 	return iRet;
 }
 
+void RenderClassicEventDialog(float x, float y, float width, float height);
+
 void SEASON3B::CNewUIEnterBloodCastle::RenderFrame()
 {
-	SEASON3B::window_nomal((float)m_Pos.x, (float)m_Pos.y);
+	RenderClassicEventDialog(m_Pos.x, m_Pos.y, ENTERBC_BASE_WINDOW_WIDTH, ENTERBC_BASE_WINDOW_HEIGHT);
 }
 
 bool CNewUIEnterBloodCastle::Update()
@@ -294,16 +296,17 @@ bool CNewUIEnterBloodCastle::Render()
 	//RenderImage(IMAGE_ENTERBC_BASE_WINDOW_BOTTOM, m_Pos.x, m_Pos.y + float(ENTERBC_BASE_WINDOW_HEIGHT) - 45.f, float(ENTERBC_BASE_WINDOW_WIDTH), 45.f);
 
 	g_pRenderText->SetFont(g_hFontBold);
-	g_pRenderText->SetTextColor(0xFFFFFFFF);
+	g_pRenderText->SetTextColor(RGBA(239, 207, 139, 255));
 	g_pRenderText->SetBgColor(0x00000000);
-	g_pRenderText->RenderText(m_Pos.x + 60, m_Pos.y + 12, GlobalText[846], 72, 0, RT3_SORT_CENTER);
+	g_pRenderText->RenderText(m_Pos.x + ENTERBC_BASE_WINDOW_WIDTH / 2, m_Pos.y + 12, GlobalText[846], 0, 0, RT3_WRITE_CENTER);
 	g_pRenderText->SetFont(g_hFont);
+	g_pRenderText->SetTextColor(RGBA(235, 229, 218, 255));
 
 	char txtline[NUM_LINE_CMB][MAX_LENGTH_CMB];
 	int tl = SeparateTextIntoLines(GlobalText[832], txtline[0], NUM_LINE_CMB, MAX_LENGTH_CMB);
 	for (int j = 0; j < tl; ++j)
 	{
-		g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + j * 20, txtline[j], 190, 0, RT3_SORT_CENTER);
+		g_pRenderText->RenderText(m_EnterUITextPos.x, m_EnterUITextPos.y + j * 20, txtline[j], ENTERBC_BASE_WINDOW_WIDTH - 12, 0, RT3_SORT_CENTER);
 	}
 #if MAIN_UPDATE > 303
 	int max_enter = (gmProtect->shutdown_master_skill) ? MAX_ENTER_GRADE : (MAX_ENTER_GRADE - 1);

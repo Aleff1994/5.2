@@ -1,5 +1,9 @@
 #include "stdafx.h"
 #include "PostProcess.h"
+#include "ImportedScreenEffects.h"
+#include "SceneImageTransfer.h"
+#include "SceneDepthFormat.h"
+#include "ShaderFrameComparison.h"
 #include "Renderer/Modern/ModernRenderBackend.h"
 #include "Renderer/Modern/GLResources.h"
 #include "Renderer/Modern/ShaderProgram.h"
@@ -107,8 +111,9 @@ void main()
     scene = (scene - vec3(0.5)) * uContrast + vec3(0.5);
     scene *= uExposure;
 
-    vec3 bloom = texture(uBloomTexture, vTexCoord).rgb;
-    vec3 color = scene + bloom * uBloomIntensity;
+    vec3 color = scene;
+    if (uBloomIntensity > 0.001)
+        color += texture(uBloomTexture, vTexCoord).rgb * uBloomIntensity;
 
     if (uTonemapMode == 1) color = color / (color + vec3(1.0));
     else if (uTonemapMode == 2) color = AcesTonemap(color);
@@ -185,7 +190,7 @@ namespace
     }
 }
 
-PostProcessPipeline::PostProcessPipeline() {}
+PostProcessPipeline::PostProcessPipeline() : m_QuadVBO(GL_ARRAY_BUFFER) {}
 PostProcessPipeline::~PostProcessPipeline() { Shutdown(); }
 
 bool PostProcessPipeline::Initialize(ModernRenderBackend* backend, int width, int height)
@@ -199,6 +204,7 @@ bool PostProcessPipeline::Initialize(ModernRenderBackend* backend, int width, in
     if (!CreateShaders()) return false;
     if (!CreateFramebuffers()) return false;
     if (!CreateQuad()) return false;
+    ImportedScreenEffects::Initialize();
     m_Initialized = true;
     return true;
 }
@@ -207,6 +213,7 @@ void PostProcessPipeline::Shutdown()
 {
     m_Capturing = false;
     m_Initialized = false;
+    ImportedScreenEffects::Shutdown();
     DestroyFramebuffers();
     DestroyShaders();
     if (m_QuadVAO.GetId()) m_QuadVAO.Reset();
@@ -267,6 +274,14 @@ bool PostProcessPipeline::CreateFramebuffers()
 {
     if (m_Width < 1 || m_Height < 1) return false;
 
+    // Depth blits require matching source/destination formats. Legacy Windows
+    // clients may use 16-bit depth without stencil, rather than D24S8.
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    GLint depthBits=0,stencilBits=0;
+    glGetIntegerv(GL_DEPTH_BITS,&depthBits);glGetIntegerv(GL_STENCIL_BITS,&stencilBits);
+    GLint redBits=0,greenBits=0,blueBits=0;
+    glGetIntegerv(GL_RED_BITS,&redBits);glGetIntegerv(GL_GREEN_BITS,&greenBits);glGetIntegerv(GL_BLUE_BITS,&blueBits);
+    char colorReport[128]={};sprintf_s(colorReport,"WindowRGBBits=%d/%d/%d",redBits,greenBits,blueBits);ImportedScreenEffects::Log(colorReport);
     glGenFramebuffers(1, &m_SceneFBO);
     glBindFramebuffer(GL_FRAMEBUFFER, m_SceneFBO);
     glGenTextures(1, &m_SceneColorTexture);
@@ -280,10 +295,13 @@ bool PostProcessPipeline::CreateFramebuffers()
 
     glGenTextures(1, &m_SceneDepthTexture);
     glBindTexture(GL_TEXTURE_2D, m_SceneDepthTexture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, m_Width, m_Height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+    const auto depthFormat=SceneDepthFormat::Select(depthBits,stencilBits);
+    glTexImage2D(GL_TEXTURE_2D,0,depthFormat.internal,m_Width,m_Height,0,depthFormat.format,depthFormat.type,nullptr);
+    char depthReport[160]={};sprintf_s(depthReport,"DepthSourceBits=%d StencilBits=%d CaptureFormat=0x%X",depthBits,stencilBits,depthFormat.internal);
+    ImportedScreenEffects::Log(depthReport);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, m_SceneDepthTexture, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, depthFormat.attachment, GL_TEXTURE_2D, m_SceneDepthTexture, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { glBindFramebuffer(GL_FRAMEBUFFER, 0); return false; }
 
     glGenFramebuffers(1, &m_BrightFBO);
@@ -365,6 +383,12 @@ bool PostProcessPipeline::CreateQuad()
     if (!m_QuadVBO.Create()) return false;
     m_QuadVBO.Bind();
     m_QuadVBO.Upload(sizeof(v), v, GL_STATIC_DRAW);
+    GLint uploaded=0;
+    glGetBufferParameteriv(GL_ARRAY_BUFFER,GL_BUFFER_SIZE,&uploaded);
+    if(uploaded!=sizeof(v)) {
+        ImportedScreenEffects::Log("InitializationFailed=FullscreenVertexBufferUpload");
+        glBindVertexArray(0);glBindBuffer(GL_ARRAY_BUFFER,0);return false;
+    }
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(1);
@@ -392,12 +416,11 @@ void PostProcessPipeline::BeginFrame()
     if (!m_Initialized) return;
     ReloadSettings();
     if (!m_Enabled) return;
+    ImportedScreenEffects::CaptureProjection();
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &m_PreviousDrawFBO);
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &m_PreviousReadFBO);
     glGetIntegerv(GL_VIEWPORT, m_PreviousViewport);
-    glBindFramebuffer(GL_FRAMEBUFFER, m_SceneFBO);
-    glViewport(0, 0, m_Width, m_Height);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    // Keep legacy drawing on its existing target; copy only when drawing ends.
     m_Capturing = true;
 }
 
@@ -411,6 +434,7 @@ void PostProcessPipeline::ConfigureFullscreenState()
     glDisable(GL_FOG);
     glDisable(GL_LIGHTING);
     glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 }
 
@@ -419,10 +443,32 @@ void PostProcessPipeline::EndFrame(ModernRenderBackend* backend)
     if (!m_Capturing) return;
     m_Capturing = false;
     ReloadSettings();
+    ImportedScreenEffects::Config();
+    const auto& imported = ImportedScreenEffects::Get();
+    const bool needsDepth = imported.ready && (imported.aoOn || imported.dofOn);
+    const SceneImageTransfer::Result capture = SceneImageTransfer::Copy(
+        static_cast<GLuint>(m_PreviousDrawFBO), m_SceneFBO, m_PreviousViewport, m_Width, m_Height, needsDepth);
+    static DWORD lastCaptureReport=0;
+    if(GetTickCount()-lastCaptureReport>=5000) {
+        char report[192]={};sprintf_s(report,"SceneCopy Color=%d Depth=%d ColorError=0x%X DepthError=0x%X",capture.color?1:0,capture.depth?1:0,capture.colorError,capture.depthError);
+        ImportedScreenEffects::Log(report);lastCaptureReport=GetTickCount();
+    }
+    if (!capture.color) {
+        ImportedScreenEffects::Log("Fallback=SceneColorTransferFailed; original scene retained");
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,m_PreviousDrawFBO);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,m_PreviousReadFBO);
+        return;
+    }
+
+    ShaderFrameComparison::Begin(static_cast<GLuint>(m_PreviousDrawFBO),m_PreviousViewport[2],m_PreviousViewport[3],m_PreviousViewport[0],m_PreviousViewport[1]);
 
     glPushAttrib(GL_ALL_ATTRIB_BITS);
     ConfigureFullscreenState();
     m_QuadVAO.Bind();
+
+    const GLuint unprocessedScene = m_SceneColorTexture;
+    if (capture.depth)
+        m_SceneColorTexture = ImportedScreenEffects::Apply(m_SceneFBO, m_SceneColorTexture, m_SceneDepthTexture, m_Width, m_Height);
 
     if (m_BloomEnabled && m_BloomIntensity > 0.001f)
     {
@@ -431,6 +477,16 @@ void PostProcessPipeline::EndFrame(ModernRenderBackend* backend)
     }
     Composite(backend);
     if (m_FXAAEnabled) ApplyFXAA(backend); else CopyToScreen(backend);
+    m_SceneColorTexture = unprocessedScene;
+    const GLenum drawError=glGetError();
+    if(drawError!=GL_NO_ERROR) {
+        static DWORD lastDrawError=0;
+        if(GetTickCount()-lastDrawError>=5000) {
+            char errorReport[96]={};sprintf_s(errorReport,"PostProcessDrawError=0x%X",drawError);
+            ImportedScreenEffects::Log(errorReport);lastDrawError=GetTickCount();
+        }
+    }
+    ShaderFrameComparison::End(static_cast<GLuint>(m_PreviousDrawFBO),m_PreviousViewport);
 
     glBindVertexArray(0);
     glUseProgram(0);
@@ -534,6 +590,7 @@ void PostProcessPipeline::ApplyFXAA(ModernRenderBackend*)
 {
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_PreviousDrawFBO);
     glViewport(m_PreviousViewport[0], m_PreviousViewport[1], m_PreviousViewport[2], m_PreviousViewport[3]);
+    if (ImportedScreenEffects::FXAA(m_CompositeTexture,m_Width,m_Height)) return;
     m_FXAAShader->Bind();
     SetSampler(m_FXAAShader, "uTexture", 0);
     GLint loc=m_FXAAShader->GetUniformLocation("uTexelSize"); if(loc>=0) glUniform2f(loc,1.0f/m_Width,1.0f/m_Height);

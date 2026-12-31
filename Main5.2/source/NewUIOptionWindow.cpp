@@ -3,6 +3,9 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "ClientFrameRate.h"
+#include "Look2MatrixSettings.h"
+#include "AutoPotion.h"
 #include "NewUIOptionWindow.h"
 #include "Winmain.h"
 #include "NewUISystem.h"
@@ -35,14 +38,61 @@ extern float RealRenderFPS;
 extern void RefreshServerWeatherVisuals();
 extern CMultiLanguage* pMultiLanguage;
 extern bool FogEnable;
+extern bool CtrlToggle;
+extern void ApplyLook2Borderless(bool enabled);
+
+namespace
+{
+	Look2Matrix::Settings matrixDraft;
+	Look2Matrix::Settings matrixSnapshot;
+	bool matrixPlayerNames = true;
+	bool matrixPlayerNamesSnapshot = true;
+}
 
 // Classic two-pane settings. The content mapping is shared by drawing and input.
-static const float PRO_BASE_W=900.f, PRO_BASE_H=640.f, PRO_FRAME_H=PRO_BASE_H;
+static const float PRO_BASE_W=704.f, PRO_BASE_H=610.f, PRO_FRAME_H=PRO_BASE_H;
 static const float PRO_NAV_X=30.f, PRO_NAV_Y=95.f, PRO_NAV_W=260.f, PRO_NAV_H=44.f, PRO_NAV_STEP=58.f;
-static const float PRO_CLOSE_X=850.f, PRO_CLOSE_Y=8.f, PRO_CLOSE_W=32.f, PRO_CLOSE_H=32.f;
-static const float PRO_FOOTER_Y=610.f, PRO_FOOTER_H=42.f;
-static float ProContentX(float x) { return x+350.f; }
-static float ProContentY(float y) { return y-60.f; }
+static const float PRO_CLOSE_X=659.f, PRO_CLOSE_Y=15.f, PRO_CLOSE_W=32.f, PRO_CLOSE_H=32.f;
+static const float PRO_FOOTER_Y=554.f, PRO_FOOTER_H=42.f;
+static int ProNavTab(int row)
+{
+    static const int tabOrder[] = { 3, 0, 1, 2 };
+    return tabOrder[row];
+}
+
+static int ProNavCount()
+{
+    return 4;
+}
+
+static constexpr float PRO_PRESET_X = 38.f;
+static constexpr float PRO_PRESET_Y = 493.f;
+static constexpr float PRO_PRESET_STEP = 105.f;
+static constexpr float PRO_PRESET_WIDTH = 99.f;
+static constexpr float PRO_PRESET_HEIGHT = 34.f;
+static constexpr float PRO_VOLUME_X = 128.f;
+static constexpr float PRO_VOLUME_Y = 330.f;
+static constexpr float PRO_VOLUME_W = 246.f;
+static constexpr float PRO_ITEM_GLOW_X = PRO_VOLUME_X;
+static constexpr float PRO_ITEM_GLOW_Y = 421.f;
+static float ProGameRowY(int row) { return 172.f + row * 37.f; }
+
+static float ProVideoLanguageY() { return 261.f; }
+static float ProVideoResolutionY() { return 169.f; }
+static float ProVideoFpsY() { return 215.f; }
+
+static float ProVideoToggleY(int row)
+{
+    return 352.f + (row % 3) * 46.f;
+}
+
+static float ProRenderingRowY(int row) { return row < 3 ? 226.f + row * 37.f : 403.f + (row - 3) * 37.f; }
+
+static float ProTabX(int row) { return 28.f + row * 163.f; }
+static float ProTabY(int row) { return 95.f; }
+static float ProTabWidth() { return 154.f; }
+static float ProContentX(float x) { return x + 107.f; }
+static float ProContentY(float y) { return y - 15.f; }
 
 static float ProUIScale()
 {
@@ -50,10 +100,69 @@ static float ProUIScale()
     float sy = ((float)GetWindowsY - 18.0f) / PRO_BASE_H;
     float scale = (sx < sy) ? sx : sy;
     // Keep the complete frame inside the current virtual viewport.
-    if (scale > 0.78f) scale = 0.78f;
+    const float maxScale = Look2Matrix::Active() ? 0.56f : 0.48f;
+    if (scale > maxScale) scale = maxScale;
     if (scale < 0.20f) scale = 0.20f;
     return scale;
 }
+
+static void RenderLook4SettingsFrame(float x, float y, float scale)
+{
+    const float tx[] = { 0.f, 80.f, 308.f, 388.f };
+    const float ty[] = { 0.f, 72.f, 458.f, 498.f };
+    const float dx[] = { 0.f, 80.f, 820.f, 900.f };
+    const float dy[] = { 0.f, 72.f, 600.f, 640.f };
+    for (int row = 0; row < 3; ++row)
+    {
+        for (int col = 0; col < 3; ++col)
+        {
+            SEASON3B::RenderImageF(BITMAP_SETTINGSPRO_FRAME,
+                x + dx[col]*scale, y + dy[row]*scale,
+                (dx[col+1]-dx[col])*scale, (dy[row+1]-dy[row])*scale,
+                tx[col], ty[row], tx[col+1]-tx[col], ty[row+1]-ty[row]);
+        }
+    }
+}
+
+static void RenderLook4SettingsButton(float x, float y, float w, float h, bool selected)
+{
+    const float u = SEASON3B::CheckMouseIn(x, y, w, h) ? 120.f : 0.f;
+    EnableAlphaTest();
+    glColor4f(1.f, 1.f, 1.f, 1.f);
+    SEASON3B::RenderImageF(BITMAP_SETTINGSPRO_FRAME, x, y, w, h, u,
+        selected ? 544.f : 500.f, 120.f, 44.f);
+}
+
+static void RenderLook4SettingsPane(float x, float y, float w, float h, bool selected = false)
+{
+    EnableAlphaTest();
+    glColor4f(0.29f, 0.36f, 0.42f, 1.f);
+    RenderColor(x, y, w, h);
+    if (selected)
+        glColor4f(0.33f, 0.07f, 0.065f, 1.f);
+    else
+        glColor4f(0.045f, 0.082f, 0.115f, 1.f);
+    RenderColor(x + 1.f, y + 1.f, w - 2.f, h - 2.f);
+    EndRenderColor();
+    glColor4f(1.f, 1.f, 1.f, 1.f);
+}
+
+struct ProMenuFonts
+{
+    HFONT body = CreateFontA(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Arial Unicode MS");
+    HFONT bold = CreateFontA(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Arial Unicode MS");
+    HFONT title = CreateFontA(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Arial Unicode MS");
+
+    ~ProMenuFonts()
+    {
+        if (body) DeleteObject(body);
+        if (bold) DeleteObject(bold);
+        if (title) DeleteObject(title);
+    }
+};
 
 static int ProPanelWidth()
 {
@@ -67,10 +176,11 @@ static int ProPanelHeight()
 
 // Anti-Lag usa exatamente as dimensoes e coordenadas estaveis do Look 0.
 static const float LOOK4_PANEL_SCALE = 1.0f;
-static const int FONT_FAMILY_COUNT = 32;
+static const int FONT_FAMILY_COUNT = 33;
 static const char* FONT_FAMILIES[FONT_FAMILY_COUNT] =
 {
 	"Arial",
+	"Arial Unicode MS",
 	"Tahoma",
 	"Verdana",
 	"Segoe UI",
@@ -131,9 +241,7 @@ SEASON3B::CNewUIOptionWindow::CNewUIOptionWindow()
 	m_RenderParticles = GetPrivateProfileIntA("AntiLag", "RenderParticles", 1, ".\\config.ini") != 0;
 	m_iLaf0Profile = 1;
 	m_iLaf0FpsLimit = GetPrivateProfileIntA("Renderer","FrameLimit",60,".\\config.ini");
-	const int validFps[4]={25,30,60,240};
-	bool fpsOk=false; for(int i=0;i<4;i++) if(m_iLaf0FpsLimit==validFps[i]) fpsOk=true;
-	if(!fpsOk) m_iLaf0FpsLimit=60;
+	m_iLaf0FpsLimit = ClientFrameRate::limits[ClientFrameRate::Index(m_iLaf0FpsLimit)];
 	m_bLaf0VSync = GetPrivateProfileIntA("Renderer", "VSync", 0, ".\\config.ini") != 0;
 	m_iLaf0ViewDistance = GetPrivateProfileIntA("AntiLag", "ViewDistance", 1, ".\\config.ini");
 	if (m_iLaf0ViewDistance < 0 || m_iLaf0ViewDistance > 2)
@@ -158,7 +266,7 @@ SEASON3B::CNewUIOptionWindow::CNewUIOptionWindow()
 	}
 	m_iLaf0DragOffsetX = 0;
 	m_iLaf0DragOffsetY = 0;
-	m_iProTab = 0;
+	m_iProTab = 3;
 	m_bProResolutionOpen = false;
 	m_bProLanguageOpen = false;
 	m_bProFontOpen = false;
@@ -468,6 +576,11 @@ float SEASON3B::CNewUIOptionWindow::GetKeyEventOrder()	// 10.f;
 
 void SEASON3B::CNewUIOptionWindow::CaptureProSnapshot()
 {
+	if (Look2Matrix::Active())
+	{
+		matrixSnapshot = matrixDraft;
+		matrixPlayerNamesSnapshot = matrixPlayerNames;
+	}
 	m_iSnapResolution = resolutionList.GetCurrent();
 	m_bSnapAutoAttack = m_bAutoAttack;
 	m_bSnapWhisperSound = m_bWhisperSound;
@@ -514,6 +627,11 @@ void SEASON3B::CNewUIOptionWindow::CaptureProSnapshot()
 
 void SEASON3B::CNewUIOptionWindow::RestoreProSnapshot()
 {
+	if (Look2Matrix::Active())
+	{
+		matrixDraft = matrixSnapshot;
+		matrixPlayerNames = matrixPlayerNamesSnapshot;
+	}
 	m_bAutoAttack = m_bSnapAutoAttack;
 	m_bWhisperSound = m_bSnapWhisperSound;
 	m_bSlideHelp = m_bSnapSlideHelp;
@@ -579,8 +697,10 @@ void SEASON3B::CNewUIOptionWindow::RestoreProSnapshot()
 	gwinhandle->SetFontFamily(FONT_FAMILIES[m_iFontFamily]);
 
 	static const char* LANG_CODE[3] = { "Por", "Eng", "Spn" };
+	const bool languageChanged = g_strSelectedML != LANG_CODE[m_iLanguage];
 	g_strSelectedML = LANG_CODE[m_iLanguage];
-	ReloadRuntimeLanguage();
+	if (!Look2Matrix::Active() || languageChanged)
+		ReloadRuntimeLanguage();
 }
 
 void SEASON3B::CNewUIOptionWindow::OpenningProcess()
@@ -596,11 +716,7 @@ void SEASON3B::CNewUIOptionWindow::OpenningProcess()
 		m_bProCloseHandled = false;
 
 		m_iLaf0FpsLimit = GetPrivateProfileIntA("Renderer", "FrameLimit", 60, ".\\config.ini");
-		const int fpsAllowed[4] = { 25,30,60,240 };
-		bool fpsOk = false;
-		for (int i = 0; i < 4; ++i)
-			if (m_iLaf0FpsLimit == fpsAllowed[i]) fpsOk = true;
-		if (!fpsOk) m_iLaf0FpsLimit = 60;
+		m_iLaf0FpsLimit = ClientFrameRate::limits[ClientFrameRate::Index(m_iLaf0FpsLimit)];
 
 		m_bLaf0VSync = GetPrivateProfileIntA("Renderer", "VSync", g_bVSyncEnabled ? 1 : 0, ".\\config.ini") != 0;
 		m_RenderEffect = GetPrivateProfileIntA("AntiLag", "RenderEffect", m_RenderEffect ? 1 : 0, ".\\config.ini") != 0;
@@ -667,6 +783,15 @@ void SEASON3B::CNewUIOptionWindow::OpenningProcess()
 		if (_stricmp(g_strSelectedML.c_str(), "Eng") == 0) m_iLanguage = 1;
 		else if (_stricmp(g_strSelectedML.c_str(), "Spn") == 0) m_iLanguage = 2;
 
+		if (Look2Matrix::Active())
+		{
+			matrixDraft = Look2Matrix::Current();
+			matrixDraft.autoCtrl = CtrlToggle;
+			matrixDraft.autoPotion = gAutoPotion.IsEnabled();
+			matrixDraft.playerShadow = m_RenderShadows ? matrixDraft.playerShadow : 0;
+			matrixDraft.monsterShadow = matrixDraft.monsterShadow && m_RenderShadows;
+			matrixPlayerNames = gmProtect->m_RenderCharacterName != 0;
+		}
 		CaptureProSnapshot();
 	}
 }
@@ -757,24 +882,24 @@ void SEASON3B::CNewUIOptionWindow::SetGameOptions(BYTE GameOption)
 void SEASON3B::CNewUIOptionWindow::LoadImages()
 {
 	LoadBitmap("Interface\\newui_button_close.tga", IMAGE_OPTION_BTN_CLOSE, GL_LINEAR);
-	LoadBitmap("Interface\\newui_msgbox_back.jpg", IMAGE_OPTION_FRAME_BACK, GL_LINEAR);
-	LoadBitmap("Interface\\newui_item_back03.tga", IMAGE_OPTION_FRAME_DOWN, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_top.tga", IMAGE_OPTION_FRAME_UP, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_back06(L).tga", IMAGE_OPTION_FRAME_LEFT, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_back06(R).tga", IMAGE_OPTION_FRAME_RIGHT, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\ApprovedFrame.jpg", IMAGE_OPTION_FRAME_BACK, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_msgbox_bottom.tga", IMAGE_OPTION_FRAME_DOWN, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_top.tga", IMAGE_OPTION_FRAME_UP, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_back06(L).tga", IMAGE_OPTION_FRAME_LEFT, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_back06(R).tga", IMAGE_OPTION_FRAME_RIGHT, GL_LINEAR);
 	LoadBitmap("Interface\\newui_option_line.jpg", IMAGE_OPTION_LINE, GL_LINEAR);
 	LoadBitmap("Interface\\newui_option_point.tga", IMAGE_OPTION_POINT, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_check.tga", IMAGE_OPTION_BTN_CHECK, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_effect03.tga", IMAGE_OPTION_EFFECT_BACK, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_effect04.tga", IMAGE_OPTION_EFFECT_COLOR, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_volume01.tga", IMAGE_OPTION_VOLUME_BACK, GL_LINEAR);
-	LoadBitmap("Interface\\newui_option_volume02.tga", IMAGE_OPTION_VOLUME_COLOR, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_check.tga", IMAGE_OPTION_BTN_CHECK, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_effect03.tga", IMAGE_OPTION_EFFECT_BACK, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_effect04.tga", IMAGE_OPTION_EFFECT_COLOR, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_volume01.tga", IMAGE_OPTION_VOLUME_BACK, GL_LINEAR);
+	LoadBitmap("Interface\\SettingsMatrix\\newui_option_volume02.tga", IMAGE_OPTION_VOLUME_COLOR, GL_LINEAR);
 
 	LoadBitmap("Interface\\HUD\\checkbox.tga", IMAGE_CHECK_LIVE);
 	LoadBitmap("Interface\\HUD\\uncheckbox.tga", IMAGE_UNCHECK_LIVE);
 	LoadBitmap("Interface\\HUD\\button_arrow_L.tga", IMAGE_FONT_ARROW_LEFT, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	LoadBitmap("Interface\\HUD\\button_arrow_R.tga", IMAGE_FONT_ARROW_RIGHT, GL_LINEAR, GL_CLAMP_TO_EDGE);
-	LoadBitmap("Interface\\SettingsPro\\settings_frame.tga", BITMAP_SETTINGSPRO_FRAME, GL_LINEAR, GL_CLAMP_TO_EDGE);
+	LoadBitmap(Look2Matrix::Active() ? "Interface\\SettingsPro\\Look2Steel.tga" : gmProtect->LookAndFeel == 4 ? "Interface\\HUD\\Look-4\\LegendHUD\\DreamMenus.tga" : "Interface\\SettingsPro\\settings_frame.tga", BITMAP_SETTINGSPRO_FRAME, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	LoadBitmap("Interface\\SettingsPro\\nav_active.tga", BITMAP_SETTINGSPRO_NAV_ACTIVE, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	LoadBitmap("Interface\\SettingsPro\\dropdown.tga", BITMAP_SETTINGSPRO_DROPDOWN, GL_LINEAR, GL_CLAMP_TO_EDGE);
 	LoadBitmap("Interface\\SettingsPro\\switch_on.tga", BITMAP_SETTINGSPRO_SWITCH_ON, GL_LINEAR, GL_CLAMP_TO_EDGE);
@@ -833,26 +958,109 @@ void SEASON3B::CNewUIOptionWindow::UnloadImages()
 	DeleteBitmap(IMAGE_OPTION_VOLUME_COLOR);
 }
 
+namespace
+{
+    // Pixel bounds in the installed 1024 x 1024 Look2Steel.OZT atlas.
+    struct MatrixSprite { float x, y, w, h; };
+    constexpr MatrixSprite steelFrame = {18.f, 18.f, 988.f, 800.f};
+    constexpr MatrixSprite steelButton = {36.f, 883.f, 273.f, 74.f};
+    constexpr MatrixSprite steelSelected = {346.f, 882.f, 268.f, 75.f};
+    constexpr MatrixSprite steelOff = {661.f, 883.f, 73.f, 73.f};
+    constexpr MatrixSprite steelOn = {789.f, 884.f, 73.f, 72.f};
+    constexpr MatrixSprite steelClose = {914.f, 883.f, 75.f, 73.f};
+
+    void DrawMatrixSprite(const MatrixSprite& sprite, float x, float y, float w, float h)
+    {
+        EnableAlphaTest();
+        glColor4f(1.f, 1.f, 1.f, 1.f);
+        RenderBitmap(BITMAP_SETTINGSPRO_FRAME, x, y, w, h,
+            sprite.x / 1024.f, sprite.y / 1024.f, sprite.w / 1024.f, sprite.h / 1024.f,
+            true, true, 0.f);
+    }
+}
+
 void SEASON3B::CNewUIOptionWindow::RenderFrame()
 {
     if(gmProtect != NULL)
     {
         const float ps=ProUIScale(),x=static_cast<float>(m_Pos.x),y=static_cast<float>(m_Pos.y);
         EnableAlphaTest();glColor4f(1.f,1.f,1.f,1.f);
-        window_backmsg(x,y,static_cast<float>(ProPanelWidth()),static_cast<float>(ProPanelHeight()));
-        RenderTable(x+20*ps,y+12*ps,860*ps,48*ps);
-        RenderTable(x+20*ps,y+72*ps,300*ps,472*ps);
-        RenderTable(x+334*ps,y+72*ps,546*ps,472*ps);
-        RenderTable(x+20*ps,y+552*ps,300*ps,64*ps);
-        for(int i=0;i<3;++i) {
-            const float nx=x+PRO_NAV_X*ps,ny=y+(PRO_NAV_Y+i*PRO_NAV_STEP)*ps;
-            if(i==m_iProTab) {
-                glColor4f(0.10f,0.23f,0.34f,0.95f);RenderColor(nx+3*ps,ny+3*ps,(PRO_NAV_W-6)*ps,(PRO_NAV_H-6)*ps,0.f,0);EndRenderColor();glColor4f(1.f,1.f,1.f,1.f);
-            }
-            RenderTable(nx,ny,PRO_NAV_W*ps,PRO_NAV_H*ps);
+        const float panelW = static_cast<float>(ProPanelWidth());
+        const float panelH = static_cast<float>(ProPanelHeight());
+        const auto plate = [&](float px, float py, float width, float height, bool selected)
+        {
+            EnableAlphaTest();
+            glColor4f(0.49f, 0.45f, 0.37f, 1.f);
+            RenderColor(px, py, width, height);
+            if (selected)
+                glColor4f(0.25f, 0.23f, 0.20f, 1.f);
+            else
+                glColor4f(0.085f, 0.09f, 0.10f, 1.f);
+            RenderColor(px + 1.f, py + 1.f, width - 2.f, height - 2.f);
+            glColor4f(0.38f, 0.36f, 0.32f, 1.f);
+            RenderColor(px + 2.f, py + 2.f, width - 4.f, 1.f);
+            EndRenderColor();
+            EnableAlphaTest();
+            glColor4f(1.f, 1.f, 1.f, 1.f);
+        };
+
+        const auto fill = [&](float px, float py, float w, float h, GLfloat r, GLfloat g, GLfloat b, GLfloat a)
+        {
+            EnableAlphaTest(false);
+            glColor4f(r, g, b, a);
+            RenderColor(px, py, w, h);
+            EndRenderColor();
+        };
+        if (Look2Matrix::Active())
+        {
+            DrawMatrixSprite(steelFrame, x, y, panelW, panelH);
+            DrawMatrixSprite(steelClose, x + PRO_CLOSE_X * ps, y + PRO_CLOSE_Y * ps,
+                PRO_CLOSE_W * ps, PRO_CLOSE_H * ps);
+            return;
         }
-        const float fx[3]={20.f,174.f,328.f};
-        for(int i=0;i<3;++i)window_backmsg(x+ProContentX(fx[i])*ps,y+ProContentY(PRO_FOOTER_Y)*ps,150*ps,PRO_FOOTER_H*ps);
+        fill(x, y, panelW, panelH, .50f, .41f, .28f, 1.f);
+        fill(x + 1, y + 1, panelW - 2, panelH - 2, .069f, .068f, .063f, 1.f);
+        glColor4f(1.f, 1.f, 1.f, 1.f);
+        RenderImageF(IMAGE_OPTION_FRAME_BACK, x + 5.f, y + 5.f, panelW - 10.f, panelH - 10.f);
+        fill(x + 5, y + 5, panelW - 10, panelH - 10, .028f, .027f, .024f, .67f);
+        fill(x + 5, y + 5, panelW - 10, 70.f * ps, .15f, .12f, .085f, 1.f);
+        fill(x + 5, y + 75.f * ps, panelW - 10, 1.f, .50f, .40f, .25f, 1.f);
+        fill(x + 10, y + 145.f * ps, panelW - 20, 375.f * ps, .055f, .050f, .044f, .92f);
+        fill(x + 5, y + 525.f * ps, panelW - 10, 1.f, .44f, .35f, .23f, 1.f);
+        fill(x + 5, y + 526.f * ps, panelW - 10, panelH - 526.f * ps - 5, .09f, .081f, .065f, 1.f);
+        for (const float edge : { x, x + panelW - 13.f })
+        {
+            fill(edge, y, 13.f, 2.f, .76f, .62f, .38f, 1.f);
+            fill(edge, y + panelH - 2.f, 13.f, 2.f, .76f, .62f, .38f, 1.f);
+        }
+
+        for (int i = 0; i < ProNavCount(); ++i)
+        {
+            const float nx = x + ProTabX(i)*ps;
+            const float ny = y + ProTabY(i)*ps;
+            plate(nx, ny, ProTabWidth()*ps, PRO_NAV_H*ps,
+                ProNavTab(i) == m_iProTab || (Look2Matrix::Active() && ((ProNavTab(i) == 2 && m_iProTab == 4) || (ProNavTab(i) == 1 && m_iProTab == 5))) || CheckMouseIn(nx, ny, ProTabWidth()*ps, PRO_NAV_H*ps));
+        }
+        if (Look2Matrix::Active())
+        {
+            for (float bx : { 32.f, 277.f, 522.f })
+            {
+                const float fx = x + bx * ps, fy = y + 545.f * ps;
+                plate(fx, fy, 150.f * ps, 40.f * ps,
+                    CheckMouseIn(fx, fy, 150.f * ps, 40.f * ps));
+            }
+        }
+        else
+        {
+            const float footerX[] = { 354.f, -35.f };
+            for (const float fx : footerX)
+            {
+                const float bx = x + ProContentX(fx)*ps;
+                const float by = y + ProContentY(PRO_FOOTER_Y)*ps;
+                plate(bx, by, 150.f*ps, PRO_FOOTER_H*ps,
+                    CheckMouseIn(bx, by, 150.f*ps, PRO_FOOTER_H*ps));
+            }
+        }
         RenderBitmap(BITMAP_SETTINGSPRO_CLOSE,x+PRO_CLOSE_X*ps,y+PRO_CLOSE_Y*ps,PRO_CLOSE_W*ps,PRO_CLOSE_H*ps,0.f,0.f,1.f,1.f,true,true,0.f);
         return;
     }
@@ -985,7 +1193,7 @@ bool SEASON3B::CNewUIOptionWindow::UpdateLaf0MouseEvent()
 
 void SEASON3B::CNewUIOptionWindow::SetProTab(int tab)
 {
-	if(tab>=0 && tab<3) m_iProTab=tab;
+	if(tab>=0 && tab<ProNavCount()) m_iProTab=tab;
 	m_bProResolutionOpen=false;
 	m_bProLanguageOpen=false;
 	m_bProFontOpen=false;
@@ -995,9 +1203,9 @@ void SEASON3B::CNewUIOptionWindow::SetProTab(int tab)
 
 void SEASON3B::CNewUIOptionWindow::CycleFpsLimit()
 {
-	const int values[4]={25,30,60,240};
-	int idx=0; for(int i=0;i<4;++i) if(m_iLaf0FpsLimit==values[i]) idx=i;
-	m_iLaf0FpsLimit=values[(idx+1)%4];
+	const int next = (ClientFrameRate::Index(m_iLaf0FpsLimit) + 1) % ClientFrameRate::count;
+	m_iLaf0FpsLimit = ClientFrameRate::limits[next];
+	if (m_iLaf0FpsLimit == 120) m_bLaf0VSync = false;
 }
 
 void SEASON3B::CNewUIOptionWindow::SaveInterfaceScale()
@@ -1008,6 +1216,7 @@ void SEASON3B::CNewUIOptionWindow::SaveInterfaceScale()
 
 bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
 {
+    if (Look2Matrix::Active()) return MatrixMenu(true);
     const float x=(float)m_Pos.x, y=(float)m_Pos.y, ps=ProUIScale();
 #define HX(v) (x+ProContentX(v)*ps)
 #define HY(v) (y+ProContentY(v)*ps)
@@ -1021,7 +1230,7 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
         {
             for(int i=0;i<3;++i)
             {
-                if(CheckMouseIn(HX(205.f),HY(479.f+i*26.f),HS(250.f),HS(26.f)))
+                if(CheckMouseIn(HX(205.f),HY(ProVideoLanguageY()+34.f+i*26.f),HS(250.f),HS(26.f)))
                 {
                     m_iLanguage=i;
                     static const char* code[3]={"Por","Eng","Spn"};
@@ -1032,7 +1241,7 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
                     return false;
                 }
             }
-            if(!CheckMouseIn(HX(205.f),HY(445.f),HS(250.f),HS(112.f)))
+            if(!CheckMouseIn(HX(205.f),HY(ProVideoLanguageY()),HS(250.f),HS(112.f)))
                 m_bProLanguageOpen=false;
         }
         return false;
@@ -1047,7 +1256,7 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
         {
             for(int i=0;i<visible;++i)
             {
-                if(CheckMouseIn(HX(205.f),HY(529.f+i*24.f),HS(250.f),HS(24.f)))
+                if(CheckMouseIn(HX(205.f),HY(ProVideoResolutionY()+34.f+i*24.f),HS(250.f),HS(24.f)))
                 {
                     resolutionList.SetCurrent(first+i);
                     m_bProResolutionOpen=false;
@@ -1056,7 +1265,7 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
                     return false;
                 }
             }
-            if(!CheckMouseIn(HX(205.f),HY(495.f),HS(250.f),HS(34.f+visible*24.f)))
+            if(!CheckMouseIn(HX(205.f),HY(ProVideoResolutionY()),HS(250.f),HS(34.f+visible*24.f)))
                 m_bProResolutionOpen=false;
         }
         return false;
@@ -1090,11 +1299,11 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
             return false;
         }
 
-        for(int i=0;i<3;++i)
+        for(int i=0;i<ProNavCount();++i)
         {
-            if(CheckMouseIn(x+PRO_NAV_X*ps,y+(PRO_NAV_Y+i*PRO_NAV_STEP)*ps,HS(PRO_NAV_W),HS(PRO_NAV_H)))
+            if(CheckMouseIn(x+ProTabX(i)*ps,y+ProTabY(i)*ps,HS(ProTabWidth()),HS(PRO_NAV_H)))
             {
-                SetProTab(i);
+                SetProTab(ProNavTab(i));
                 PlayBuffer(SOUND_CLICK01);
                 return false;
             }
@@ -1102,11 +1311,17 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
 
         if(m_iProTab==0)
         {
-            const float rows[6]={166.f,203.f,240.f,277.f,356.f,393.f};
+            const float syncY = 498.f;
+            if (CheckMouseIn(HX(40.f), HY(syncY), HS(207.f), HS(28.f)))
+            {
+                m_bLaf0VSync = !m_bLaf0VSync;
+                PlayBuffer(SOUND_CLICK01);
+                return false;
+            }
             bool* values[6]={&m_bCamera3D,&m_bMiniMapEnabled,&m_bServerClock,&m_bFog,&m_bAnisotropy,&m_bLinearFilter};
             for(int i=0;i<6;++i)
             {
-                if(CheckMouseIn(HX(40.f),HY(rows[i]),HS(425.f),HS(34.f)))
+                if(CheckMouseIn(HX(i < 3 ? 40.f : 263.f), HY(ProVideoToggleY(i)), HS(207.f), HS(34.f)))
                 {
                     *values[i]=!*values[i];
                     if(i==3) FogEnable=m_bFog;
@@ -1114,23 +1329,24 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
                     return false;
                 }
             }
-            if(CheckMouseIn(HX(205.f),HY(445.f),HS(250.f),HS(34.f)))
+            if(CheckMouseIn(HX(205.f),HY(ProVideoLanguageY()),HS(250.f),HS(34.f)))
             {
                 m_bProLanguageOpen=!m_bProLanguageOpen;
                 m_bProResolutionOpen=false;
                 PlayBuffer(SOUND_CLICK01);
                 return false;
             }
-            if(CheckMouseIn(HX(205.f),HY(495.f),HS(250.f),HS(34.f)))
+            if(CheckMouseIn(HX(205.f),HY(ProVideoResolutionY()),HS(250.f),HS(34.f)))
             {
                 m_bProResolutionOpen=!m_bProResolutionOpen;
                 m_bProLanguageOpen=false;
                 PlayBuffer(SOUND_CLICK01);
                 return false;
             }
-            if(CheckMouseIn(HX(205.f),HY(545.f),HS(250.f),HS(34.f)))
+            if(CheckMouseIn(HX(205.f),HY(ProVideoFpsY()),HS(250.f),HS(34.f)))
             {
                 CycleFpsLimit();
+                if (m_iLaf0FpsLimit == 120 && IsVSyncAvailable()) DisableVSync();
                 gmProtect->ajust_fps_render=(BYTE)m_iLaf0FpsLimit;
                 targetIndexFPS=(m_iLaf0FpsLimit==25)?0:((m_iLaf0FpsLimit==30)?1:((m_iLaf0FpsLimit==60)?2:3));
                 PlayBuffer(SOUND_CLICK01);
@@ -1139,16 +1355,61 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
         }
         else if(m_iProTab==1)
         {
-            bool* v[10]={&m_RenderParticles,&m_RenderEffect,&m_bSkillEffects,&m_RenderGlow,&m_bRenderMonstersNPC,&m_bRenderCharacters,&m_RenderObjects,&m_RenderShadows,&m_bRenderWings,&m_bGlobalMessages};
+            if (gmProtect->LookAndFeel == 4)
+            {
+                for (int preset = 0; preset < 4; ++preset)
+                {
+                    if (!CheckMouseIn(HX(PRO_PRESET_X + preset * PRO_PRESET_STEP), HY(PRO_PRESET_Y),
+                        HS(PRO_PRESET_WIDTH), HS(PRO_PRESET_HEIGHT)))
+                        continue;
+                    m_iRenderLevel = preset + 1;
+                    m_iLaf0TextureQuality = min(preset, 2);
+                    m_iLaf0ViewDistance = preset == 3 ? 2 : (preset > 0 ? 1 : 0);
+                    m_RenderShadows = preset >= 2;
+                    m_RenderGlow = preset > 0;
+                    m_RenderParticles = preset > 0;
+                    PlayBuffer(SOUND_CLICK01);
+                    return false;
+                }
+            }
+            bool* v[10]={&m_RenderParticles,&m_bSkillEffects,&m_bRenderWings,&m_bRenderCharacters,&m_RenderObjects,&m_RenderEffect,&m_RenderGlow,&m_RenderShadows,&m_bRenderMonstersNPC,&m_bGlobalMessages};
             for(int i=0;i<5;++i)
             {
-                const float yy=177.f+i*66.f;
+                const float yy=ProRenderingRowY(i);
                 if(CheckMouseIn(HX(34.f),HY(yy-10.f),HS(205.f),HS(42.f))){*v[i]=!*v[i];PlayBuffer(SOUND_CLICK01);return false;}
             }
             for(int i=5;i<10;++i)
             {
-                const float yy=177.f+(i-5)*66.f;
+                const float yy=ProRenderingRowY(i-5);
                 if(CheckMouseIn(HX(258.f),HY(yy-10.f),HS(208.f),HS(42.f))){*v[i]=!*v[i];PlayBuffer(SOUND_CLICK01);return false;}
+            }
+        }
+        else if(m_iProTab==3)
+        {
+            if (CheckMouseIn(HX(PRO_VOLUME_X), HY(PRO_VOLUME_Y), HS(PRO_VOLUME_W), HS(34.f)))
+            {
+                const float fraction = ((float)MouseX - HX(PRO_VOLUME_X)) / HS(PRO_VOLUME_W);
+                m_iVolumeLevel = max(0, min(10, (int)(fraction * 11.f)));
+                SetEffectVolumeLevel(m_iVolumeLevel);
+                PlayBuffer(SOUND_CLICK01);
+                return false;
+            }
+            if (CheckMouseIn(HX(PRO_ITEM_GLOW_X), HY(PRO_ITEM_GLOW_Y), HS(246.f), HS(39.f)))
+            {
+                const float fraction = ((float)MouseX - HX(PRO_ITEM_GLOW_X)) / HS(246.f);
+                m_iRenderLevel = max(0, min(4, (int)(fraction * 5.f)));
+                PlayBuffer(SOUND_CLICK01);
+                return false;
+            }
+            for (int row = 0; row < 3; ++row)
+            {
+                if (!CheckMouseIn(HX(40.f), HY(ProGameRowY(row)), HS(425.f), HS(34.f)))
+                    continue;
+                if (row == 0) SetAutoAttack(!IsAutoAttack());
+                else if (row == 1) SetWhisperSound(!IsWhisperSound());
+                else SetSlideHelp(!IsSlideHelp());
+                PlayBuffer(SOUND_CLICK01);
+                return false;
             }
         }
         else
@@ -1172,8 +1433,8 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
             }
         }
 
-        const float fx[3]={20.f,174.f,328.f}; const float fw=150.f;
-        for(int i=0;i<3;++i)
+        const float fx[2]={354.f,-35.f}; const float fw=150.f;
+        for(int i=0;i<2;++i)
         {
             if(CheckMouseIn(HX(fx[i]),HY(PRO_FOOTER_Y),HS(fw),HS(PRO_FOOTER_H)))
             {
@@ -1191,6 +1452,324 @@ bool SEASON3B::CNewUIOptionWindow::UpdateProTabMouseEvent()
 #undef HY
 #undef HX
 }
+bool SEASON3B::CNewUIOptionWindow::MatrixMenu(bool input)
+{
+	const float scale = ProUIScale();
+	const float x = (float)m_Pos.x, y = (float)m_Pos.y;
+	const bool click = input && SEASON3B::IsPress(VK_LBUTTON);
+	const bool held = input && MouseLButton;
+	static const ProMenuFonts fonts;
+	HFONT body = fonts.body ? fonts.body : g_hFont;
+	HFONT bold = fonts.bold ? fonts.bold : g_hFontBold;
+	const auto tx = [&](float v) { return x + v * scale; };
+	const auto ty = [&](float v) { return y + v * scale; };
+	const auto hit = [&](float a, float b, float w, float h)
+	{
+		return CheckMouseIn(tx(a), ty(b), w * scale, h * scale);
+	};
+	const auto fill = [&](float a, float b, float w, float h, float r, float g, float blue)
+	{
+		if (input) return;
+		EnableAlphaTest(false);
+		glColor4f(r, g, blue, 1.f);
+		RenderColor(tx(a), ty(b), w * scale, h * scale);
+		EndRenderColor();
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+	};
+	const auto sprite = [&](const MatrixSprite& art, float a, float b, float w, float h)
+	{
+		if (!input)
+			DrawMatrixSprite(art, tx(a), ty(b), w * scale, h * scale);
+	};
+	const auto text = [&](float a, float b, float w, float h, const char* label, bool accent, bool centered)
+	{
+		if (input) return;
+		g_pRenderText->SetFont(accent ? bold : body);
+		g_pRenderText->SetBgColor(0, 0, 0, 0);
+		g_pRenderText->SetTextColor(accent ? 255 : 236, accent ? 219 : 230, accent ? 157 : 216, 255);
+		g_pRenderText->RenderText((int)tx(a), (int)ty(b), label, (int)(w * scale),
+			(int)(h * scale), centered ? RT3_SORT_CENTER : RT3_SORT_LEFT);
+	};
+	const auto tr = [&](const char* pt, const char* en, const char* es) -> const char*
+	{
+		return m_iLanguage == 1 ? en : m_iLanguage == 2 ? es : pt;
+	};
+
+	if (input)
+	{
+		if (click && hit(PRO_CLOSE_X, PRO_CLOSE_Y, PRO_CLOSE_W, PRO_CLOSE_H))
+		{
+			RestoreProSnapshot();
+			m_bProCloseHandled = true;
+			g_pNewUISystem->Hide(SEASON3B::INTERFACE_OPTION);
+			return false;
+		}
+		if (click && hit(18.f, 8.f, 620.f, 65.f))
+		{
+			m_bLaf0Dragging = true;
+			m_iLaf0DragOffsetX = (int)MouseX - m_Pos.x;
+			m_iLaf0DragOffsetY = (int)MouseY - m_Pos.y;
+			return false;
+		}
+		if (m_bLaf0Dragging && held)
+		{
+			SetPos((int)MouseX - m_iLaf0DragOffsetX, (int)MouseY - m_iLaf0DragOffsetY);
+			return false;
+		}
+		if (!held) m_bLaf0Dragging = false;
+	}
+	else
+	{
+		text(40.f, 39.f, 624.f, 40.f, tr("CONFIGURA\307\325ES", "SETTINGS", "CONFIGURACI\323N"), true, true);
+	}
+
+	const char* tabLabels[] = {
+		tr("Jogo","Game","Juego"), tr("Resolu\347\343o","Resolution","Resoluci\363n"), tr("Gr\341ficos","Graphics","Gr\341ficos"), tr("Outros","Others","Otros")
+	};
+	for (int i = 0; i < ProNavCount(); ++i)
+	{
+		if (click && hit(ProTabX(i), ProTabY(i), ProTabWidth(), PRO_NAV_H))
+		{
+			SetProTab(ProNavTab(i));
+			PlayBuffer(SOUND_CLICK01);
+			return false;
+		}
+		const bool selected = m_iProTab == ProNavTab(i) ||
+			(m_iProTab == 4 && ProNavTab(i) == 2) || (m_iProTab == 5 && ProNavTab(i) == 1);
+		const bool hover = hit(ProTabX(i), ProTabY(i), ProTabWidth(), PRO_NAV_H);
+		sprite(selected ? steelSelected : steelButton, ProTabX(i), ProTabY(i), ProTabWidth(), PRO_NAV_H);
+		text(ProTabX(i), ProTabY(i), ProTabWidth(), PRO_NAV_H, tabLabels[i], selected || hover, true);
+	}
+
+	bool changed = false;
+	const auto row = [&](float a, float b, float w)
+	{
+		if (input) return;
+		if (hit(a, b, w, 36.f))
+			fill(a, b, w, 36.f, .17f, .15f, .12f);
+		fill(a, b + 39.f, w, 1.f, .26f, .225f, .18f);
+	};
+	const auto toggle = [&](float a, float b, float w, const char* label, bool& value)
+	{
+		row(a, b, w);
+		if (click && hit(a, b, w, 36.f))
+		{
+			value = !value;
+			changed = true;
+		}
+		text(a + 9.f, b, w - 50.f, 36.f, label, false, false);
+		sprite(value ? steelOn : steelOff, a + w - 36.f, b + 3.f, 30.f, 30.f);
+	};
+	const auto selector = [&](float a, float b, float w, const char* label, const char* value) -> int
+	{
+		row(a, b, w);
+		text(a + 9.f, b, w * .44f, 36.f, label, false, false);
+		const float valueLeft = a + w * .47f;
+		sprite(steelButton, valueLeft, b, w * .53f - 4.f, 36.f);
+		text(valueLeft, b, 29.f, 36.f, "<", true, true);
+		text(valueLeft + 29.f, b, w * .53f - 62.f, 36.f, value, true, true);
+		text(a + w - 34.f, b, 29.f, 36.f, ">", true, true);
+		if (click && hit(valueLeft, b, w * .53f, 36.f))
+		{
+			changed = true;
+			return hit(valueLeft, b, 29.f, 36.f) ? -1 : 1;
+		}
+		return 0;
+	};
+	const auto number = [&](float a, float b, float w, const char* label, int& value, int minValue, int maxValue, int step, const char* suffix)
+	{
+		char display[32];
+		sprintf_s(display, "%d%s", value, suffix);
+		const int dir = selector(a, b, w, label, display);
+		if (dir) value = (std::max)(minValue, (std::min)(maxValue, value + dir * step));
+	};
+	const auto choice = [&](float a, float b, const char* label, int& value, const char* const* choices, int count)
+	{
+		value = (std::max)(0, (std::min)(count - 1, value));
+		const int dir = selector(a, b, 312.f, label, choices[value]);
+		if (dir) value = (value + dir + count) % count;
+	};
+	const float left = 32.f, right = 360.f, width = 312.f;
+	const auto line = [](int i) { return 155.f + i * 44.f; };
+
+	if (m_iProTab == 3)
+	{
+		toggle(left, line(0), width, tr("Ataque automatico","Auto attack","Ataque automatico"), m_bAutoAttack);
+		toggle(right, line(0), width, tr("Som de sussurro","Whisper sound","Sonido de susurro"), m_bWhisperSound);
+		toggle(left, line(1), width, tr("Dicas do jogo","Game tips","Ayuda del juego"), m_bSlideHelp);
+		toggle(right, line(1), width, tr("Auto Ctrl (PvP)","Auto Ctrl (PvP)","Auto Ctrl (PvP)"), matrixDraft.autoCtrl);
+		toggle(left, line(2), width, tr("Auto Potion (F6)","Auto Potion (F6)","Auto Potion (F6)"), matrixDraft.autoPotion);
+		number(left, line(4), 640.f, tr("Volume","Volume","Volumen"), m_iVolumeLevel, 0, 10, 1, "");
+		number(left, line(5), 640.f, tr("Brilho dos itens","Item glow","Brillo del item"), m_iRenderLevel, 0, 4, 1, "");
+	}
+	else if (m_iProTab == 0)
+	{
+		const int direction = selector(left, line(0), 640.f, tr("Resolucao","Resolution","Resolucion"),
+			resolutionList.as_string().c_str());
+		if (direction && !m_ProResolutions.empty())
+		{
+			const int count = (int)m_ProResolutions.size();
+			resolutionList.SetCurrent((resolutionList.GetCurrent() + direction + count) % count);
+		}
+		const char* fpsNames[] = { "25", "30", "60", "120", "MAX" };
+		static_assert(_countof(fpsNames) == ClientFrameRate::count, "FPS labels");
+		int fps = ClientFrameRate::Index(m_iLaf0FpsLimit);
+		choice(left, line(1), "FPS", fps, fpsNames, ClientFrameRate::count);
+		if (m_iLaf0FpsLimit != 120 && ClientFrameRate::limits[fps] == 120) m_bLaf0VSync = false;
+		m_iLaf0FpsLimit = ClientFrameRate::limits[fps];
+		const char* languages[] = { "Portugues", "English", "Espanol" };
+		choice(right, line(1), tr("Idioma","Language","Idioma"), m_iLanguage, languages, 3);
+		toggle(left, line(2), width, "VSync", m_bLaf0VSync);
+		toggle(right, line(2), width, tr("Sem bordas","Borderless","Sin bordes"), matrixDraft.borderless);
+		toggle(left, line(3), width, tr("Camera 3D (F10)","3D camera (F10)","Camara 3D (F10)"), m_bCamera3D);
+		toggle(left, line(4), width, tr("Minimapa","Mini-map","Minimapa"), m_bMiniMapEnabled);
+		toggle(right, line(4), width, tr("Hora do servidor","Server clock","Hora del servidor"), m_bServerClock);
+		toggle(left, line(5), width, tr("Neblina","Fog","Niebla"), m_bFog);
+		toggle(right, line(5), width, tr("Filtro linear","Linear filter","Filtro lineal"), m_bLinearFilter);
+		const int anisotropyValues[] = {0, 2, 4, 8, 16};
+		const char* anisotropyNames[] = {"OFF", "2x", "4x", "8x", "16x"};
+		int anisotropy = 0;
+		if (m_bAnisotropy) for (int i = 1; i < 5; ++i)
+			if (matrixDraft.maxAnisotropy >= anisotropyValues[i]) anisotropy = i;
+		choice(left, line(6), tr("Anisotropia","Anisotropy","Anisotropia"), anisotropy, anisotropyNames, 5);
+		m_bAnisotropy = anisotropy != 0;
+		if (anisotropy) matrixDraft.maxAnisotropy = anisotropyValues[anisotropy];
+		toggle(right, line(6), width, tr("Progresso de entrada","Loading progress","Progreso de entrada"), matrixDraft.loadingProgress);
+	}
+	else if (m_iProTab == 1)
+	{
+		toggle(left, line(0), width, tr("Efeitos din\342micos","Dynamic effects","Efectos din\341micos"), m_RenderEffect);
+		toggle(right, line(0), width, tr("Efeitos est\341ticos","Static effects","Efectos est\341ticos"), m_RenderParticles);
+		toggle(left, line(1), width, tr("Efeitos de skills","Skill effects","Efectos de skills"), m_bSkillEffects);
+		toggle(right, line(1), width, tr("Brilho","Glow","Brillo"), m_RenderGlow);
+		toggle(left, line(2), width, tr("Armas","Weapons","Armas"), matrixDraft.renderWeapon);
+		toggle(right, line(2), width, tr("Asas","Wings","Alas"), m_bRenderWings);
+		toggle(left, line(3), width, tr("Equipamentos","Equipment","Equipamiento"), m_RenderEquipment);
+		toggle(right, line(3), width, tr("Pets","Pets","Mascotas"), m_RenderPets);
+		toggle(left, line(4), width, tr("Terreno","Terrain","Terreno"), m_RenderTerrain);
+		toggle(right, line(4), width, tr("Objetos do mapa","Map objects","Objetos del mapa"), m_RenderObjects);
+		toggle(left, line(5), width, tr("Jogadores","Players","Jugadores"), m_bRenderCharacters);
+		toggle(right, line(5), width, tr("Monstros e NPCs","Monsters and NPCs","Monstruos y NPCs"), m_bRenderMonstersNPC);
+		const char* shadows[] = {"OFF", tr("Simples","Simple","Simple"), tr("Completa","Full","Completa")};
+		choice(left, line(6), tr("Sombra jogadores","Player shadows","Sombras jugadores"), matrixDraft.playerShadow, shadows, 3);
+		toggle(right, line(6), width, tr("Sombra monstros","Monster shadows","Sombras monstruos"), matrixDraft.monsterShadow);
+		toggle(left, line(7), width, tr("Clima","Weather","Clima"), m_bWorldWeather);
+		toggle(right, line(7), width, tr("Vida ambiente","Ambient life","Vida ambiente"), matrixDraft.ambientLife);
+	}
+	else if (m_iProTab == 4)
+	{
+		const int direction = selector(left, line(0), 640.f, tr("Fonte","Font","Fuente"), FONT_FAMILIES[m_iFontFamily]);
+		if (direction) m_iFontFamily = (m_iFontFamily + direction + FONT_FAMILY_COUNT) % FONT_FAMILY_COUNT;
+		number(left, line(1), width, tr("HUD","HUD","HUD"), m_iScaleHUD, 50, 150, 10, "%");
+		number(right, line(1), width, tr("Chat","Chat","Chat"), m_iScaleChat, 50, 150, 10, "%");
+		number(left, line(2), width, tr("Minimapa","Mini-map","Minimapa"), m_iScaleMiniMap, 50, 150, 10, "%");
+		number(right, line(2), width, tr("Janelas","Windows","Ventanas"), m_iScaleWindows, 50, 150, 10, "%");
+		number(left, line(3), width, tr("Tamanho do texto","Text size","Tamano del texto"), m_iScaleTexts, 50, 150, 10, "%");
+		toggle(left, line(4), width, tr("Fonte coreana","Korean font","Fuente coreana"), matrixDraft.fontKorean);
+		toggle(right, line(4), width, tr("Fonte chinesa","Chinese font","Fuente china"), matrixDraft.fontChinese);
+		toggle(left, line(5), width, tr("HP jogadores","Player HP","HP jugadores"), m_bShowPlayerHP);
+		toggle(right, line(5), width, tr("HP monstros","Monster HP","HP monstruos"), m_bShowMonsterHP);
+		toggle(left, line(6), width, tr("Nome do monstro","Monster name","Nombre monstruo"), m_bMonsterHPName);
+		toggle(right, line(6), width, tr("Nivel do monstro","Monster level","Nivel monstruo"), m_bMonsterHPLevel);
+	}
+	else if (m_iProTab == 2)
+	{
+		toggle(left, line(0), width, tr("Rank","Rank","Rango"), m_bRankInfo);
+		toggle(right, line(0), width, tr("Logo de guild","Guild logo","Logo de guild"), m_bGuildLogoName);
+		toggle(left, line(1), width, tr("Reduzir Zen visual","Reduce ground zen","Reducir zen visual"), m_bReduceZenVisual);
+		toggle(right, line(1), width, tr("Nomes de jogadores","Player names","Nombres jugadores"), matrixPlayerNames);
+		toggle(left, line(2), width, tr("Mensagens globais","Global messages","Mensajes globales"), m_bGlobalMessages);
+		toggle(left, line(4), width, tr("Ocultar nivel/reset","Hide level/reset","Ocultar nivel/reset"), matrixDraft.hideLevelReset);
+		toggle(right, line(4), width, tr("Ocultar pontos livres","Hide level points","Ocultar puntos libres"), matrixDraft.hideLevelPoint);
+		toggle(left, line(5), width, tr("Ocultar pontos status","Hide status points","Ocultar puntos estado"), matrixDraft.hideStatusPoint);
+		toggle(right, line(5), width, tr("Ocultar atributos","Hide attributes","Ocultar atributos"), matrixDraft.hideAttributes);
+		toggle(left, line(6), width, tr("Salvar estado oculto","Save hidden state","Guardar estado oculto"), matrixDraft.saveDetails);
+	}
+	else if (m_iProTab == 5)
+	{
+		const char* quality[] = { tr("Baixa","Low","Baja"), tr("Media","Medium","Media"), tr("Alta","High","Alta") };
+		choice(left, line(0), tr("Texturas","Textures","Texturas"), m_iLaf0TextureQuality, quality, 3);
+		choice(right, line(0), tr("Distancia","View distance","Distancia"), m_iLaf0ViewDistance, quality, 3);
+		toggle(left, line(1), width, tr("Economia RAM","Memory saving","Ahorro RAM"), matrixDraft.reduceMemory);
+		toggle(right, line(1), width, tr("Dia e noite","Day and night","Dia y noche"), m_bWorldTimeOfDay);
+		const char* presets[] = {tr("Desempenho","Performance","Rendimiento"),tr("Equilibrado","Balanced","Equilibrado"),tr("Qualidade","Quality","Calidad")};
+		for (int i = 0; i < 3; ++i)
+		{
+			const float bx = 32.f + i * 215.f;
+			sprite(hit(bx, line(3), 205.f, 43.f) ? steelSelected : steelButton, bx, line(3), 205.f, 43.f);
+			text(bx,line(3),205.f,43.f,presets[i],true,true);
+			if (click && hit(bx,line(3),205.f,43.f))
+			{
+				SetLaf0Profile(i);
+				matrixDraft.renderWeapon = i != 0;
+				matrixDraft.playerShadow = i == 0 ? 0 : (i == 1 ? 1 : 2);
+				matrixDraft.monsterShadow = i != 0;
+				matrixDraft.ambientLife = i != 0;
+				changed = true;
+			}
+		}
+	}
+
+	// Extra pages stay within Graphics and Others; the original four main
+	// Matrix categories retain their positions.
+	if (m_iProTab == 1 || m_iProTab == 5 || m_iProTab == 2 || m_iProTab == 4)
+	{
+		const bool graphics = m_iProTab == 1 || m_iProTab == 5;
+		const bool extra = m_iProTab == 4 || m_iProTab == 5;
+		const char* pageLabel = extra ? tr("< Voltar","< Back","< Volver") :
+			(graphics ? tr("Avancado >","Advanced >","Avanzado >") : tr("Interface >","Interface >","Interfaz >"));
+		sprite(hit(490.f, 509.f, 182.f, 24.f) ? steelSelected : steelButton, 490.f, 509.f, 182.f, 24.f);
+		text(490.f, 509.f, 182.f, 24.f, pageLabel, true, true);
+		if (click && hit(490.f, 509.f, 182.f, 24.f))
+		{
+			m_iProTab = graphics ? (extra ? 1 : 5) : (extra ? 2 : 4);
+			PlayBuffer(SOUND_CLICK01);
+			return false;
+		}
+	}
+
+	const float footerX[] = { 32.f, 277.f, 522.f };
+	const char* footer[] = {tr("Restaurar","Restore","Restaurar"),tr("Aplicar","Apply","Aplicar"),"OK"};
+	for (int i = 0; i < 3; ++i)
+	{
+		sprite(hit(footerX[i], 545.f, 150.f, 40.f) ? steelSelected : steelButton, footerX[i], 545.f, 150.f, 40.f);
+		text(footerX[i], 545.f, 150.f, 40.f, footer[i], true, true);
+		if (click && hit(footerX[i], 545.f, 150.f, 40.f))
+		{
+			if (i == 0)
+			{
+				SetLaf0Profile(1);
+				matrixDraft = Look2Matrix::Settings();
+				matrixPlayerNames = true;
+			}
+			else
+			{
+				const bool languageChanged = m_iLanguage != m_iSnapLanguage;
+				const bool volumeChanged = m_iVolumeLevel != m_iSnapVolumeLevel;
+				change_resolution();
+				ApplyLaf0Settings();
+				if (volumeChanged)
+					SetEffectVolumeLevel(m_iVolumeLevel);
+				if (languageChanged)
+					ReloadRuntimeLanguage();
+				CaptureProSnapshot();
+				if (i == 2)
+				{
+					m_bProCloseHandled = true;
+					g_pNewUISystem->Hide(SEASON3B::INTERFACE_OPTION);
+				}
+			}
+			PlayBuffer(SOUND_CLICK01);
+			return false;
+		}
+	}
+	if (changed)
+		PlayBuffer(SOUND_CLICK01);
+	if (!input)
+		g_pRenderText->SetFont(g_hFont);
+	return !hit(0, 0, PRO_BASE_W, PRO_FRAME_H);
+}
+
 void SEASON3B::CNewUIOptionWindow::RenderLaf0Contents()
 {
 	RenderProTabContents();
@@ -1198,7 +1777,13 @@ void SEASON3B::CNewUIOptionWindow::RenderLaf0Contents()
 
 void SEASON3B::CNewUIOptionWindow::RenderProTabContents()
 {
+    if (Look2Matrix::Active()) { MatrixMenu(false); return; }
     const float ps=ProUIScale();
+    const bool look4 = gmProtect->LookAndFeel == 4;
+    static const ProMenuFonts menuFonts;
+    const HFONT bodyFont = menuFonts.body ? menuFonts.body : g_hFont;
+    const HFONT boldFont = menuFonts.bold ? menuFonts.bold : g_hFontBold;
+    const HFONT titleFont = menuFonts.title ? menuFonts.title : boldFont;
     const int x=m_Pos.x,y=m_Pos.y; char value[128];
 	EnableAlphaTest();
 	glColor4f(1.f,1.f,1.f,1.f);
@@ -1206,69 +1791,75 @@ void SEASON3B::CNewUIOptionWindow::RenderProTabContents()
 #define RY(v) (y+(int)(ProContentY(v)*ps+0.5f))
 #define RS(v) ((int)((v)*ps+0.5f))
 #define TR(pt,en,es) ((m_iLanguage==1)?(en):((m_iLanguage==2)?(es):(pt)))
-#define LABEL(xx,yy,txt,w) do{g_pRenderText->SetFont(g_hFont);g_pRenderText->SetTextColor(232,230,223,255);g_pRenderText->RenderText(RX(xx),RY(yy),txt,RS(w),0,RT3_SORT_LEFT);}while(0)
-#define VALUE(xx,yy,txt,w) do{g_pRenderText->SetFont(g_hFontBold);g_pRenderText->SetTextColor(250,224,184,255);g_pRenderText->RenderText(RX(xx),RY(yy),txt,RS(w),0,RT3_SORT_CENTER);}while(0)
-#define SWITCH(xx,yy,v) RenderImage((v)?IMAGE_CHECK_LIVE:IMAGE_UNCHECK_LIVE,(float)RX(xx),(float)RY(yy),(float)RS(28),(float)RS(28),0,0,0.75f,0.75f)
+#define LABEL(xx,yy,txt,w) do{g_pRenderText->SetFont(bodyFont);g_pRenderText->SetTextColor(232,230,223,255);g_pRenderText->RenderText(RX(xx),RY(yy),txt,RS(w),0,RT3_SORT_LEFT);}while(0)
+#define VALUE(xx,yy,txt,w) do{g_pRenderText->SetFont(look4?bodyFont:boldFont);g_pRenderText->SetTextColor(look4?225:250,look4?232:224,look4?242:184,255);g_pRenderText->RenderText(RX(xx),RY(yy),txt,RS(w),0,RT3_SORT_CENTER);}while(0)
+#define SWITCH(xx,yy,v) do { RenderImageF(IMAGE_OPTION_BTN_CHECK,(float)RX(xx),(float)RY(yy),(float)RS(25),(float)RS(25),0.f,(v)?0.f:15.f,15.f,15.f); } while (0)
 #define DROP(xx,yy,w) do{RenderTable((float)RX(xx),(float)RY(yy),(float)RS(w),(float)RS(34));g_pRenderText->SetTextColor(180,180,180,255);g_pRenderText->RenderText(RX((xx)+(w)-24),RY((yy)+10),"v",RS(16),0,RT3_SORT_CENTER);}while(0)
-#define SECTION(xx,yy,txt,w) do{g_pRenderText->SetFont(g_hFontBold);g_pRenderText->SetTextColor(245,205,104,255);g_pRenderText->RenderText(RX(xx),RY(yy),txt,RS(150),0,RT3_SORT_LEFT);EnableAlphaTest();glColor4f(0.70f,0.50f,0.24f,0.80f);RenderColor((float)RX((xx)+105),(float)RY((yy)+8),(float)RS((w)-105),1.0f,0.0,false,true);EndRenderColor();glColor4f(1.f,1.f,1.f,1.f);}while(0)
+#define SECTION(xx,yy,txt,w) do{g_pRenderText->SetFont(boldFont);g_pRenderText->SetTextColor(245,205,104,255);g_pRenderText->RenderText(RX(xx),RY(yy),txt,RS(look4?230:150),0,RT3_SORT_LEFT);EnableAlphaTest();glColor4f(0.70f,0.50f,0.24f,0.80f);RenderColor((float)RX((xx)+(look4?235:105)),(float)RY((yy)+8),(float)RS((w)-(look4?235:105)),1.0f,0.0,false,true);EndRenderColor();glColor4f(1.f,1.f,1.f,1.f);}while(0)
 
-    const char* pt[3]={"COMUM","ANTI-LAG","OPCOES"};
-    const char* en[3]={"GENERAL","ANTI-LAG","OPTIONS"};
-    const char* es[3]={"COMUN","ANTI-LAG","OPCIONES"};
-    const char** tabs=(m_iLanguage==1)?en:((m_iLanguage==2)?es:pt);
+    const char* look4Tabs[] = {
+        TR("Jogo","Game","Juego"), TR("Resolucao","Resolution","Resolucion"),
+        TR("Graficos","Graphics","Graficos"), TR("Outros","Others","Otros")
+    };
 
-    g_pRenderText->SetBgColor(0,0,0,0);g_pRenderText->SetFont(g_hFontBold);
-    g_pRenderText->SetTextColor(235,229,215,255);
-    g_pRenderText->RenderText(x+(int)(60*ps),y+(int)(28*ps),TR("Configuracoes avancadas","Advanced settings","Configuracion avanzada"),RS(760),0,RT3_SORT_CENTER);
-    for(int i=0;i<3;++i) {
-        g_pRenderText->SetFont(i==m_iProTab?g_hFontBold:g_hFont);
-        g_pRenderText->SetTextColor(i==m_iProTab?245:180,i==m_iProTab?207:180,i==m_iProTab?105:180,255);
-        g_pRenderText->RenderText(x+(int)(PRO_NAV_X*ps),y+(int)((PRO_NAV_Y+i*PRO_NAV_STEP+14)*ps),tabs[i],RS(PRO_NAV_W),0,RT3_SORT_CENTER);
+    g_pRenderText->SetBgColor(0,0,0,0);g_pRenderText->SetFont(titleFont);
+    g_pRenderText->SetTextColor(look4?235:239,look4?229:207,look4?215:139,255);
+    g_pRenderText->RenderText(x+(int)(36*ps),y+(int)(29*ps),TR("Configurações","Settings","Configuracion"),RS(PRO_BASE_W-72.f),0,RT3_SORT_CENTER);
+    for(int i=0;i<ProNavCount();++i) {
+        const bool selected = ProNavTab(i)==m_iProTab;
+        g_pRenderText->SetFont(selected?boldFont:bodyFont);
+        g_pRenderText->SetTextColor(selected?248:190,selected?248:192,selected?248:197,255);
+        const char* label = look4Tabs[i];
+        g_pRenderText->RenderText(x+(int)(ProTabX(i)*ps),y+(int)(ProTabY(i)*ps),label,RS(ProTabWidth()),RS(PRO_NAV_H),RT3_SORT_CENTER);
     }
-    g_pRenderText->SetFont(g_hFontBold);g_pRenderText->SetTextColor(128,125,116,255);
-    g_pRenderText->RenderText(x+(int)(45*ps),y+(int)(352*ps),"NEON MU",RS(250),0,RT3_SORT_CENTER);
-    g_pRenderText->SetFont(g_hFont);g_pRenderText->SetTextColor(176,171,160,255);
-    const char* hint[3]={TR("Camera, filtros e resolucao","Camera, filters and resolution","Camara, filtros y resolucion"),TR("Efeitos e desempenho","Effects and performance","Efectos y rendimiento"),TR("Informacoes durante o jogo","Information during gameplay","Informacion durante el juego")};
-    g_pRenderText->RenderText(x+(int)(32*ps),y+(int)(388*ps),hint[m_iProTab],RS(276),0,RT3_SORT_CENTER);
-    g_pRenderText->RenderText(x+(int)(32*ps),y+(int)(575*ps),TR("Aplicar salva suas preferencias","Apply saves your preferences","Aplicar guarda tus preferencias"),RS(276),0,RT3_SORT_CENTER);
-
     if(m_iProTab==0)
     {
         static const char* lang[3]={"PORTUGUES (BR)","ENGLISH","ESPANOL"};
-        SECTION(38,145,TR("EXIBICAO","DISPLAY","PANTALLA"),420);
-        LABEL(50,177,TR("CAMERA 3D","3D CAMERA","CAMARA 3D"),340); SWITCH(430,169,m_bCamera3D);
-        LABEL(50,214,TR("MINIMAPA","MINI-MAP","MINIMAPA"),340); SWITCH(430,206,m_bMiniMapEnabled);
-        LABEL(50,251,TR("HORA DO SERVIDOR","SERVER TIME","HORA DEL SERVIDOR"),340); SWITCH(430,243,m_bServerClock);
-        LABEL(50,288,TR("NEBLINA","FOG","NIEBLA"),340); SWITCH(430,280,m_bFog);
+        const char* imageOptions[] = {
+            TR("Camera 3D","3D Camera","Camara 3D"), TR("Minimapa","Mini-map","Minimapa"),
+            TR("Hora do servidor","Server time","Hora del servidor"), TR("Neblina","Fog","Niebla"),
+            TR("Anisotropia","Anisotropy","Anisotropia"), TR("Filtro linear","Linear filter","Filtro lineal")
+        };
+        const bool imageEnabled[] = { m_bCamera3D, m_bMiniMapEnabled, m_bServerClock,
+            m_bFog, m_bAnisotropy, m_bLinearFilter };
+        SECTION(38,318,TR("Imagem","Image","Imagen"),420);
+        for (int row = 0; row < 6; ++row)
+        {
+            const float xx = row < 3 ? 40.f : 263.f;
+            const float yy = ProVideoToggleY(row);
+            RenderColor((float)RX(xx), (float)RY(yy), (float)RS(207.f), (float)RS(33.f), 0.45f, 1, true);
+            EndRenderColor();
+            EnableAlphaTest();
+            LABEL(xx+8.f,yy+8.f,imageOptions[row],158);
+            SWITCH(xx+176.f,yy+3.f,imageEnabled[row]);
+        }
 
-        SECTION(38,330,TR("FILTROS GRAFICOS","GRAPHIC FILTERS","FILTROS GRAFICOS"),420);
-        LABEL(50,367,TR("FILTRO ANISOTROPICO","ANISOTROPIC FILTER","FILTRO ANISOTROPICO"),340); SWITCH(430,359,m_bAnisotropy);
-        LABEL(50,404,TR("FILTRO LINEAR","LINEAR FILTER","FILTRO LINEAL"),340); SWITCH(430,396,m_bLinearFilter);
+        g_pRenderText->SetFont(boldFont); g_pRenderText->SetTextColor(245,205,104,255);
+        g_pRenderText->RenderText(RX(45),RY(ProVideoLanguageY()+9.f),TR("Idioma","Language","Idioma"),RS(145),0,RT3_SORT_LEFT);
+        DROP(205,ProVideoLanguageY(),250); VALUE(211,ProVideoLanguageY()+11.f,lang[m_iLanguage],230);
 
-        g_pRenderText->SetFont(g_hFontBold); g_pRenderText->SetTextColor(245,205,104,255);
-        g_pRenderText->RenderText(RX(45),RY(454),TR("IDIOMA","LANGUAGE","IDIOMA"),RS(145),0,RT3_SORT_LEFT);
-        DROP(205,445,250); VALUE(211,456,lang[m_iLanguage],230);
+        g_pRenderText->SetFont(boldFont); g_pRenderText->SetTextColor(245,205,104,255);
+        g_pRenderText->RenderText(RX(45),RY(ProVideoResolutionY()+9.f),TR("Resolucao","Resolution","Resolucion"),RS(155),0,RT3_SORT_LEFT);
+        DROP(205,ProVideoResolutionY(),250); VALUE(211,ProVideoResolutionY()+11.f,resolutionList.as_string().c_str(),230);
 
-        g_pRenderText->SetFont(g_hFontBold); g_pRenderText->SetTextColor(245,205,104,255);
-        g_pRenderText->RenderText(RX(45),RY(504),TR("RESOLUCAO","RESOLUTION","RESOLUCION"),RS(145),0,RT3_SORT_LEFT);
-        DROP(205,495,250); VALUE(211,506,resolutionList.as_string().c_str(),230);
-
-        g_pRenderText->SetFont(g_hFontBold); g_pRenderText->SetTextColor(245,205,104,255);
-        g_pRenderText->RenderText(RX(45),RY(554),"FPS",RS(145),0,RT3_SORT_LEFT);
+        g_pRenderText->SetFont(boldFont); g_pRenderText->SetTextColor(245,205,104,255);
+        g_pRenderText->RenderText(RX(45),RY(ProVideoFpsY()+9.f),"FPS",RS(145),0,RT3_SORT_LEFT);
         if(m_iLaf0FpsLimit==240) sprintf_s(value,"MAX FPS"); else sprintf_s(value,"%d FPS",m_iLaf0FpsLimit);
-        DROP(205,545,250); VALUE(211,556,value,230);
+        DROP(205,ProVideoFpsY(),250); VALUE(211,ProVideoFpsY()+11.f,value,230);
+        const float syncY = 498.f;
+        LABEL(48,syncY+5.f,"VSync",158); SWITCH(216,syncY,m_bLaf0VSync);
 
         if(m_bProLanguageOpen)
         {
 			EnableAlphaTest();
-			RenderColor((float)RX(199),(float)RY(475),(float)RS(262),(float)RS(84),0.98f,1,true);
+			RenderColor((float)RX(199),(float)RY(ProVideoLanguageY()+30.f),(float)RS(262),(float)RS(84),0.98f,1,true);
 			EndRenderColor();
 			glColor4f(1.f,1.f,1.f,1.f);
             for(int i=0;i<3;++i)
             {
-                bool over=CheckMouseIn((float)RX(205),(float)RY(479+i*26),RS(250),RS(26));
-				RenderBitmap(over?BITMAP_SETTINGSPRO_BUTTON_HOVER:BITMAP_SETTINGSPRO_BUTTON,(float)RX(205),(float)RY(479+i*26),(float)RS(250),(float)RS(26),0,0,140.0f/256.0f,40.0f/64.0f,true,true,0);
-                VALUE(211,486+i*26,lang[i],230);
+                bool over=CheckMouseIn((float)RX(205),(float)RY(ProVideoLanguageY()+34.f+i*26.f),RS(250),RS(26));
+				RenderBitmap(over?BITMAP_SETTINGSPRO_BUTTON_HOVER:BITMAP_SETTINGSPRO_BUTTON,(float)RX(205),(float)RY(ProVideoLanguageY()+34.f+i*26.f),(float)RS(250),(float)RS(26),0,0,140.0f/256.0f,40.0f/64.0f,true,true,0);
+                VALUE(211,ProVideoLanguageY()+41.f+i*26.f,lang[i],230);
             }
         }
         if(m_bProResolutionOpen)
@@ -1276,45 +1867,95 @@ void SEASON3B::CNewUIOptionWindow::RenderProTabContents()
             int vis=(int)m_ProResolutions.size();if(vis>3)vis=3;
             int first=resolutionList.GetCurrent()-1;if(first<0)first=0;int mf=(int)m_ProResolutions.size()-vis;if(first>mf)first=mf;if(first<0)first=0;
 			EnableAlphaTest();
-			RenderColor((float)RX(199),(float)RY(525),(float)RS(262),(float)RS(vis>0?(vis*24+6):6),0.98f,1,true);
+			RenderColor((float)RX(199),(float)RY(ProVideoResolutionY()+30.f),(float)RS(262),(float)RS(vis>0?(vis*24+6):6),0.98f,1,true);
 			EndRenderColor();
 			glColor4f(1.f,1.f,1.f,1.f);
             for(int i=0;i<vis;++i)
             {
-                bool over=CheckMouseIn((float)RX(205),(float)RY(529+i*24),RS(250),RS(24));
-				RenderBitmap(over?BITMAP_SETTINGSPRO_BUTTON_HOVER:BITMAP_SETTINGSPRO_BUTTON,(float)RX(205),(float)RY(529+i*24),(float)RS(250),(float)RS(24),0,0,140.0f/256.0f,40.0f/64.0f,true,true,0);
-                VALUE(211,535+i*24,m_ProResolutions[first+i].c_str(),230);
+                bool over=CheckMouseIn((float)RX(205),(float)RY(ProVideoResolutionY()+34.f+i*24.f),RS(250),RS(24));
+				RenderBitmap(over?BITMAP_SETTINGSPRO_BUTTON_HOVER:BITMAP_SETTINGSPRO_BUTTON,(float)RX(205),(float)RY(ProVideoResolutionY()+34.f+i*24.f),(float)RS(250),(float)RS(24),0,0,140.0f/256.0f,40.0f/64.0f,true,true,0);
+                VALUE(211,ProVideoResolutionY()+40.f+i*24.f,m_ProResolutions[first+i].c_str(),230);
             }
         }
     }
     else if(m_iProTab==1)
     {
-        SECTION(38,145,TR("ANTI-LAG","ANTI-LAG","ANTI-LAG"),420);
-        const char* n[10]={TR("EFEITOS ESTATICOS","STATIC EFFECTS","EFECTOS ESTATICOS"),TR("EFEITOS DINAMICOS","DYNAMIC EFFECTS","EFECTOS DINAMICOS"),TR("EFEITOS DE SKILLS","SKILL EFFECTS","EFECTOS DE SKILLS"),TR("GLOW","GLOW","GLOW"),TR("MOBS / NPCS","MOBS / NPCS","MOBS / NPCS"),TR("PERSONAGENS","CHARACTERS","PERSONAJES"),TR("OBJETOS DO MAPA","MAP OBJECTS","OBJETOS DEL MAPA"),TR("SOMBRAS","SHADOWS","SOMBRAS"),TR("ASAS","WINGS","ALAS"),TR("MENSAGENS GLOBAIS","GLOBAL MESSAGES","MENSAJES GLOBALES")};
-        bool v[10]={m_RenderParticles,m_RenderEffect,m_bSkillEffects,m_RenderGlow,m_bRenderMonstersNPC,m_bRenderCharacters,m_RenderObjects,m_RenderShadows,m_bRenderWings,m_bGlobalMessages};
-        for(int i=0;i<5;++i){const float yy=177.f+i*66.f; LABEL(42,yy,n[i],158); SWITCH(208,yy-8,v[i]);}
-        for(int i=5;i<10;++i){const float yy=177.f+(i-5)*66.f; LABEL(266,yy,n[i],160); SWITCH(438,yy-8,v[i]);}
+        SECTION(38,190,TR("Efeitos","Effects","Efectos"),420);
+        SECTION(38,370,TR("Cenario e personagens","World and characters","Escenario y personajes"),420);
+        const char* n[10]={TR("Efeitos estaticos","Static effects","Efectos estaticos"),TR("Habilidades","Skills","Habilidades"),TR("Asas","Wings","Alas"),TR("Jogadores","Players","Jugadores"),TR("Objetos do mapa","Map objects","Objetos del mapa"),TR("Efeitos dinamicos","Dynamic effects","Efectos dinamicos"),TR("Brilho","Glow","Brillo"),TR("Sombras","Shadows","Sombras"),TR("Monstros e NPCs","Monsters and NPCs","Monstruos y NPCs"),TR("Mensagens globais","Global messages","Mensajes globales")};
+        bool v[10]={m_RenderParticles,m_bSkillEffects,m_bRenderWings,m_bRenderCharacters,m_RenderObjects,m_RenderEffect,m_RenderGlow,m_RenderShadows,m_bRenderMonstersNPC,m_bGlobalMessages};
+        for(int i=0;i<5;++i){const float yy=ProRenderingRowY(i); LABEL(42,yy,n[i],158); SWITCH(208,yy-8,v[i]);}
+        for(int i=5;i<10;++i){const float yy=ProRenderingRowY(i-5); LABEL(266,yy,n[i],160); SWITCH(438,yy-8,v[i]);}
+        if (gmProtect->LookAndFeel == 4)
+        {
+            const char* levels[] = { TR("Baixo","Low","Bajo"), TR("Medio","Medium","Medio"),
+                TR("Alto","High","Alto"), "Ultra" };
+            for (int preset = 0; preset < 4; ++preset)
+            {
+                const float bx = PRO_PRESET_X + preset * PRO_PRESET_STEP;
+                const bool active = m_iRenderLevel == preset + 1 && m_iLaf0TextureQuality == min(preset,2)
+                    && m_RenderShadows == (preset >= 2);
+                RenderLook4SettingsButton((float)RX(bx),(float)RY(PRO_PRESET_Y),
+                    (float)RS(PRO_PRESET_WIDTH),(float)RS(PRO_PRESET_HEIGHT),active);
+                VALUE(bx,PRO_PRESET_Y+10.f,levels[preset],PRO_PRESET_WIDTH);
+            }
+        }
+    }
+    else if (m_iProTab==3)
+    {
+        const char* gameOptions[] = {
+            TR("Ataque automatico","Automatic Attack","Ataque automatico"),
+            TR("Som de sussurro","Whisper Sound","Sonido de susurro"),
+            TR("Dicas do jogo","Slide Help","Ayuda del juego")
+        };
+        const bool gameEnabled[] = { IsAutoAttack(), IsWhisperSound(), IsSlideHelp() };
+        for (int row = 0; row < 3; ++row)
+        {
+            const float rowY = ProGameRowY(row);
+            RenderTable((float)RX(40.f), (float)RY(rowY), (float)RS(425.f), (float)RS(30.f));
+            LABEL(50,rowY+8.f,gameOptions[row],345);
+            SWITCH(430,rowY+3.f,gameEnabled[row]);
+        }
+        SECTION(38,304,TR("VOLUME","VOLUME","VOLUMEN"),420);
+        const float volumeWidth = (float)RS(PRO_VOLUME_W);
+        const float volumeHeight = (float)RS(30.f);
+        RenderImageF(IMAGE_OPTION_VOLUME_BACK, (float)RX(PRO_VOLUME_X), (float)RY(PRO_VOLUME_Y),
+            volumeWidth, volumeHeight, 0.f, 0.f, 124.f, 16.f);
+        if (m_iVolumeLevel > 0)
+        {
+            const float fraction = m_iVolumeLevel / 10.f;
+            RenderImageF(IMAGE_OPTION_VOLUME_COLOR, (float)RX(PRO_VOLUME_X), (float)RY(PRO_VOLUME_Y),
+                volumeWidth * fraction, volumeHeight, 0.f, 0.f, 124.f * fraction, 16.f);
+        }
+        SECTION(38,395,TR("BRILHO DO ITEM","ITEM GLOW","BRILLO DEL ITEM"),420);
+        RenderImageF(IMAGE_OPTION_EFFECT_BACK, (float)RX(PRO_ITEM_GLOW_X), (float)RY(PRO_ITEM_GLOW_Y),
+            (float)RS(246.f), (float)RS(39.f), 0.f, 0.f, 141.f, 29.f);
+        const float effectFraction = (m_iRenderLevel + 1) / 5.f;
+        RenderImageF(IMAGE_OPTION_EFFECT_COLOR, (float)RX(PRO_ITEM_GLOW_X), (float)RY(PRO_ITEM_GLOW_Y),
+            (float)RS(246.f) * effectFraction, (float)RS(39.f), 0.f, 0.f, 141.f * effectFraction, 29.f);
     }
     else
     {
-        SECTION(38,145,TR("OPCOES DE JOGO","GAME OPTIONS","OPCIONES DE JUEGO"),420);
-        const char* left[4]={TR("HP DOS JOGADORES","PLAYER HP","HP DE JUGADORES"),TR("HP DOS MONSTROS","MONSTER HP","HP DE MONSTRUOS"),TR("NOME DO MONSTRO","MONSTER NAME","NOMBRE DEL MONSTRUO"),TR("LEVEL DO MONSTRO","MONSTER LEVEL","NIVEL DEL MONSTRUO")};
+        SECTION(38,145,TR("OUTRAS OPCOES","OTHER OPTIONS","OTRAS OPCIONES"),420);
+        const char* left[4]={TR("HP dos jogadores","PLAYER HP","HP DE JUGADORES"),TR("HP dos monstros","MONSTER HP","HP DE MONSTRUOS"),TR("Nome do monstro","MONSTER NAME","NOMBRE DEL MONSTRUO"),TR("Nível do monstro","MONSTER LEVEL","NIVEL DEL MONSTRUO")};
         bool lv[4]={m_bShowPlayerHP,m_bShowMonsterHP,m_bMonsterHPName,m_bMonsterHPLevel};
         for(int i=0;i<4;++i){const float yy=184.f+i*78.f; LABEL(42,yy,left[i],158); SWITCH(208,yy-8,lv[i]);}
-        const char* right[4]={TR("INFORMACOES DE RANK","RANK INFORMATION","INFORMACION DE RANK"),TR("LOGO DA GUILD","GUILD LOGO","LOGO DE GUILD"),TR("REDUZIR ZEN NO CHAO","REDUCE GROUND ZEN","REDUCIR ZEN EN SUELO"),TR("NOMES DOS PERSONAGENS","CHARACTER NAMES","NOMBRES DE PERSONAJES")};
+        const char* right[4]={TR("Rank","RANK","RANK"),TR("Logo da guild","GUILD LOGO","LOGO DE GUILD"),TR("Zen no chão","GROUND ZEN","ZEN DEL SUELO"),TR("Nomes","PLAYER NAMES","NOMBRES")};
         bool rv[4]={m_bRankInfo,m_bGuildLogoName,m_bReduceZenVisual,gmProtect->m_RenderCharacterName!=0};
         for(int i=0;i<4;++i){const float yy=184.f+i*78.f; LABEL(266,yy,right[i],160); SWITCH(438,yy-8,rv[i]);}
     }
 
-    const float fx[3]={20.f,174.f,328.f}; const float fw=150.f;
-    const char* ft[3]={TR("APLICAR","APPLY","APLICAR"),TR("PADRAO","DEFAULT","PREDETERMINADO"),TR("FECHAR","CLOSE","CERRAR")};
-    for(int i=0;i<3;++i)
+    const float fx[2]={354.f,-35.f}; const float fw=150.f;
+    const char* ft[2]={TR("Aplicar","Apply","Aplicar"),TR("Restaurar","Restore","Restaurar")};
+    for(int i=0;i<2;++i)
     {
         bool over=CheckMouseIn((float)RX(fx[i]),(float)RY(PRO_FOOTER_Y),RS(fw),RS(PRO_FOOTER_H));
-		g_pRenderText->SetFont(g_hFontBold);
+		g_pRenderText->SetFont(boldFont);
         g_pRenderText->SetTextColor(over?255:250,over?239:224,over?205:184,255);
-		g_pRenderText->RenderText(RX(fx[i]),RY(PRO_FOOTER_Y+14),ft[i],RS(fw),0,RT3_SORT_CENTER);
+		g_pRenderText->RenderText(RX(fx[i]),RY(PRO_FOOTER_Y+(look4?0:14)),ft[i],RS(fw),look4?RS(PRO_FOOTER_H):0,RT3_SORT_CENTER);
     }
+
+    g_pRenderText->SetFont(g_hFont);
 
 #undef SECTION
 #undef DROP
@@ -1346,7 +1987,6 @@ void SEASON3B::CNewUIOptionWindow::SetLaf0Profile(int profile)
 		m_RenderObjects = false;
 		m_RenderParticles = false;
 		m_iRenderLevel = 0;
-		m_iLaf0FpsLimit = 60;
 		m_bLaf0VSync = false;
 		m_iLaf0ViewDistance = 0;
 		m_iLaf0TextureQuality = 0;
@@ -1362,8 +2002,7 @@ void SEASON3B::CNewUIOptionWindow::SetLaf0Profile(int profile)
 		m_RenderObjects = true;
 		m_RenderParticles = true;
 		m_iRenderLevel = 4;
-		m_iLaf0FpsLimit = 60;
-		m_bLaf0VSync = true;
+		m_bLaf0VSync = (m_iLaf0FpsLimit <= 60);
 		m_iLaf0ViewDistance = 2;
 		m_iLaf0TextureQuality = 2;
 	}
@@ -1378,7 +2017,6 @@ void SEASON3B::CNewUIOptionWindow::SetLaf0Profile(int profile)
 		m_RenderObjects = true;
 		m_RenderParticles = true;
 		m_iRenderLevel = 4;
-		m_iLaf0FpsLimit = 60;
 		m_bLaf0VSync = false;
 		m_iLaf0ViewDistance = 1;
 		m_iLaf0TextureQuality = 2;
@@ -1424,71 +2062,101 @@ void SEASON3B::CNewUIOptionWindow::SetLaf0Profile(int profile)
 
 void SEASON3B::CNewUIOptionWindow::ApplyLaf0Settings()
 {
+	const auto writeOption = [](const char* section, const char* key, const char* value)
+	{
+		if (Look2Matrix::Active())
+		{
+			char previous[128];
+			GetPrivateProfileStringA(section, key, "", previous, sizeof(previous), ".\\config.ini");
+			if (strcmp(previous, value) == 0)
+				return;
+		}
+		WritePrivateProfileStringA(section, key, value, ".\\config.ini");
+	};
+	if (Look2Matrix::Active())
+	{
+		const bool borderChanged = Look2Matrix::Current().borderless != matrixDraft.borderless;
+		const bool fontChanged = Look2Matrix::Current().fontChinese != matrixDraft.fontChinese ||
+			Look2Matrix::Current().fontKorean != matrixDraft.fontKorean;
+		Look2Matrix::Save(matrixDraft);
+		m_RenderShadows = matrixDraft.playerShadow || matrixDraft.monsterShadow;
+		gmProtect->m_RenderCharacterName = matrixPlayerNames;
+		writeOption("MatrixLook2", "PlayerNames", matrixPlayerNames ? "1" : "0");
+		CtrlToggle = matrixDraft.autoCtrl;
+		gAutoPotion.SetEnabled(matrixDraft.autoPotion);
+		if (borderChanged) ApplyLook2Borderless(matrixDraft.borderless);
+		if (matrixDraft.reduceMemory && !matrixSnapshot.reduceMemory) SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+		if (fontChanged) OpenFont();
+	}
 	int scaledFontSize=(13*m_iScaleTexts+50)/100;
 	if(scaledFontSize<8) scaledFontSize=8;
 	if(scaledFontSize>24) scaledFontSize=24;
 	gwinhandle->SetFontSize(scaledFontSize);
-	gwinhandle->SetFontFamily(FONT_FAMILIES[m_iFontFamily]);
+	if (!Look2Matrix::Active() || m_iFontFamily != m_iSnapFontFamily)
+		gwinhandle->SetFontFamily(FONT_FAMILIES[m_iFontFamily]);
 
-	WritePrivateProfileStringA("AntiLag", "RenderEffect", m_RenderEffect ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("AntiLag", "RenderShadows", m_RenderShadows ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("AntiLag", "RenderPets", m_RenderPets ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("AntiLag", "RenderGlow", m_RenderGlow ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("AntiLag", "RenderEquipment", m_RenderEquipment ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("AntiLag", "RenderTerrain", m_RenderTerrain ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("AntiLag", "RenderObjects", m_RenderObjects ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("AntiLag", "RenderParticles", m_RenderParticles ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("Gameplay", "ShowMonsterHP", m_bShowMonsterHP ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("Gameplay", "ShowPlayerHP", m_bShowPlayerHP ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("Common","Camera3D",m_bCamera3D?"1":"0",".\\config.ini");
-	if (CameraFactorPtr->IsEnable() != m_bCamera3D) CameraFactorPtr->Toggle();
-	WritePrivateProfileStringA("Common","MiniMap",m_bMiniMapEnabled?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Common","ServerClock",m_bServerClock?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Common","Fog",m_bFog?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Common","Anisotropy",m_bAnisotropy?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Common","LinearFilter",m_bLinearFilter?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("AntiLag","SkillEffects",m_bSkillEffects?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("AntiLag","RenderMonstersNPC",m_bRenderMonstersNPC?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("AntiLag","RenderCharacters",m_bRenderCharacters?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("AntiLag","RenderWings",m_bRenderWings?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("AntiLag","GlobalMessages",m_bGlobalMessages?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Options","MonsterHPName",m_bMonsterHPName?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Options","MonsterHPLevel",m_bMonsterHPLevel?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Options","RankInfo",m_bRankInfo?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Options","GuildLogoName",m_bGuildLogoName?"1":"0",".\\config.ini");
-	WritePrivateProfileStringA("Options","ReduceZenVisual",m_bReduceZenVisual?"1":"0",".\\config.ini");
+	writeOption("AntiLag", "RenderEffect", m_RenderEffect ? "1" : "0");
+	writeOption("AntiLag", "RenderShadows", m_RenderShadows ? "1" : "0");
+	writeOption("AntiLag", "RenderPets", m_RenderPets ? "1" : "0");
+	writeOption("AntiLag", "RenderGlow", m_RenderGlow ? "1" : "0");
+	writeOption("AntiLag", "RenderEquipment", m_RenderEquipment ? "1" : "0");
+	writeOption("AntiLag", "RenderTerrain", m_RenderTerrain ? "1" : "0");
+	writeOption("AntiLag", "RenderObjects", m_RenderObjects ? "1" : "0");
+	writeOption("AntiLag", "RenderParticles", m_RenderParticles ? "1" : "0");
+	writeOption("Gameplay", "ShowMonsterHP", m_bShowMonsterHP ? "1" : "0");
+	writeOption("Gameplay", "ShowPlayerHP", m_bShowPlayerHP ? "1" : "0");
+	writeOption("Common","Camera3D",m_bCamera3D?"1":"0");
+	if (CameraFactorPtr->IsEnable() != m_bCamera3D)
+	{
+		CameraFactorPtr->Toggle();
+	}
+	writeOption("Common","MiniMap",m_bMiniMapEnabled?"1":"0");
+	writeOption("Common","ServerClock",m_bServerClock?"1":"0");
+	writeOption("Common","Fog",m_bFog?"1":"0");
+	writeOption("Common","Anisotropy",m_bAnisotropy?"1":"0");
+	writeOption("Common","LinearFilter",m_bLinearFilter?"1":"0");
+	writeOption("AntiLag","SkillEffects",m_bSkillEffects?"1":"0");
+	writeOption("AntiLag","RenderMonstersNPC",m_bRenderMonstersNPC?"1":"0");
+	writeOption("AntiLag","RenderCharacters",m_bRenderCharacters?"1":"0");
+	writeOption("AntiLag","RenderWings",m_bRenderWings?"1":"0");
+	writeOption("AntiLag","GlobalMessages",m_bGlobalMessages?"1":"0");
+	writeOption("Options","MonsterHPName",m_bMonsterHPName?"1":"0");
+	writeOption("Options","MonsterHPLevel",m_bMonsterHPLevel?"1":"0");
+	writeOption("Options","RankInfo",m_bRankInfo?"1":"0");
+	writeOption("Options","GuildLogoName",m_bGuildLogoName?"1":"0");
+	writeOption("Options","ReduceZenVisual",m_bReduceZenVisual?"1":"0");
 	FogEnable=m_bFog;
-	WritePrivateProfileStringA("WorldVisual", "Weather", m_bWorldWeather ? "1" : "0", ".\\config.ini");
-	WritePrivateProfileStringA("WorldVisual", "TimeOfDay", m_bWorldTimeOfDay ? "1" : "0", ".\\config.ini");
+	writeOption("WorldVisual", "Weather", m_bWorldWeather ? "1" : "0");
+	writeOption("WorldVisual", "TimeOfDay", m_bWorldTimeOfDay ? "1" : "0");
 	RefreshServerWeatherVisuals();
 	char uiScaleBuf[16];
-	sprintf_s(uiScaleBuf,"%d",m_iScaleHUD); WritePrivateProfileStringA("Interface","ScaleHUD",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iScaleChat); WritePrivateProfileStringA("Interface","ScaleChat",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iScaleMiniMap); WritePrivateProfileStringA("Interface","ScaleMiniMap",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iScaleWindows); WritePrivateProfileStringA("Interface","ScaleWindows",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",100); WritePrivateProfileStringA("Interface","ScaleButtons",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iScaleTexts); WritePrivateProfileStringA("Interface","ScaleTexts",uiScaleBuf,".\\config.ini");
-	WritePrivateProfileStringA("ItemRGB", "Enabled", (m_bItemRGB && m_iItemRGBTargetType >= 0) ? "1" : "0", ".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iItemRGBTargetType); WritePrivateProfileStringA("ItemRGB","TargetType",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iItemColorR); WritePrivateProfileStringA("ItemRGB","R",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iItemColorG); WritePrivateProfileStringA("ItemRGB","G",uiScaleBuf,".\\config.ini");
-	sprintf_s(uiScaleBuf,"%d",m_iItemColorB); WritePrivateProfileStringA("ItemRGB","B",uiScaleBuf,".\\config.ini");
+	sprintf_s(uiScaleBuf,"%d",m_iScaleHUD); writeOption("Interface","ScaleHUD",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",m_iScaleChat); writeOption("Interface","ScaleChat",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",m_iScaleMiniMap); writeOption("Interface","ScaleMiniMap",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",m_iScaleWindows); writeOption("Interface","ScaleWindows",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",100); writeOption("Interface","ScaleButtons",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",m_iScaleTexts); writeOption("Interface","ScaleTexts",uiScaleBuf);
+	writeOption("ItemRGB", "Enabled", (m_bItemRGB && m_iItemRGBTargetType >= 0) ? "1" : "0");
+	sprintf_s(uiScaleBuf,"%d",m_iItemRGBTargetType); writeOption("ItemRGB","TargetType",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",m_iItemColorR); writeOption("ItemRGB","R",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",m_iItemColorG); writeOption("ItemRGB","G",uiScaleBuf);
+	sprintf_s(uiScaleBuf,"%d",m_iItemColorB); writeOption("ItemRGB","B",uiScaleBuf);
 
 	char value[16];
 	sprintf_s(value, "%d", m_iLaf0FpsLimit);
-	WritePrivateProfileStringA("Renderer", "FrameLimit", value, ".\\config.ini");
-	WritePrivateProfileStringA("Renderer", "VSync", m_bLaf0VSync ? "1" : "0", ".\\config.ini");
+	writeOption("Renderer", "FrameLimit", value);
+	writeOption("Renderer", "VSync", m_bLaf0VSync ? "1" : "0");
 	sprintf_s(value, "%d", m_iLaf0ViewDistance);
-	WritePrivateProfileStringA("AntiLag", "ViewDistance", value, ".\\config.ini");
+	writeOption("AntiLag", "ViewDistance", value);
 	sprintf_s(value, "%d", m_iLaf0TextureQuality);
-	WritePrivateProfileStringA("Renderer", "TextureQuality", value, ".\\config.ini");
+	writeOption("Renderer", "TextureQuality", value);
 	sprintf_s(value, "%d", m_iRenderLevel);
-	WritePrivateProfileStringA("Renderer", "RenderLevel", value, ".\\config.ini");
+	writeOption("Renderer", "RenderLevel", value);
 
 	gmProtect->ajust_fps_render = (BYTE)m_iLaf0FpsLimit;
 	targetIndexFPS = (m_iLaf0FpsLimit == 25) ? 0 : ((m_iLaf0FpsLimit == 30) ? 1 : ((m_iLaf0FpsLimit == 60) ? 2 : 3));
 	g_bVSyncEnabled = m_bLaf0VSync ? TRUE : FALSE;
-	if (IsVSyncAvailable())
+	if (IsVSyncAvailable() && (!Look2Matrix::Active() || m_bLaf0VSync != m_bSnapVSync))
 	{
 		if (m_bLaf0VSync)
 			EnableVSync();
@@ -1496,7 +2164,7 @@ void SEASON3B::CNewUIOptionWindow::ApplyLaf0Settings()
 			DisableVSync();
 	}
 
-	WritePrivateProfileStringA("Font", "Family", FONT_FAMILIES[m_iFontFamily], ".\\config.ini");
+	writeOption("Font", "Family", FONT_FAMILIES[m_iFontFamily]);
 
 	static const char* LANG_CODE[3] = { "Por", "Eng", "Spn" };
 	g_strSelectedML = LANG_CODE[m_iLanguage];
@@ -1847,7 +2515,7 @@ void SEASON3B::CNewUIOptionWindow::change_resolution()
 {
 	int index = gwinhandle->GetDisplayIndex(resolutionList.as_string());
 
-	if (m_Resolution != index)
+	if (index != 0xFF && gwinhandle->GetDisplayIndex() != index)
 	{
 		leaf::CRegKey regkey;
 
@@ -1857,9 +2525,9 @@ void SEASON3B::CNewUIOptionWindow::change_resolution()
 		{
 			m_Resolution = index;
 
-			double backupWidth = gwinhandle->GetScreenX();
+			double previousWidth = gwinhandle->GetScreenX();
 
-			double backupHight = gwinhandle->GetScreenY();
+			double previousHeight = gwinhandle->GetScreenY();
 
 			gwinhandle->SetDisplayIndex(index, false);
 
@@ -1875,9 +2543,10 @@ void SEASON3B::CNewUIOptionWindow::change_resolution()
 
 			g_pMoveCommandWindow->SetPos(1, 1);
 
-			this->SetPos(0, 70);
+			this->SetPos(m_Pos.x + static_cast<int>((GetWindowsX - previousWidth) * 0.5),
+				m_Pos.y + static_cast<int>((GetWindowsY - previousHeight) * 0.5));
 
-			g_pNewUISystem->RenderFrameUpdate(backupWidth, backupHight);
+			g_pNewUISystem->RenderFrameUpdate(previousWidth, previousHeight);
 
 			g_pNewUI3DRenderMng->Reload3DEffectObject(WindowWidth, WindowHeight);
 		}

@@ -196,8 +196,10 @@ public:
 
 	virtual BOOL DoMouseAction();
 	virtual void Render();
+	void RenderRankingPortrait() { RenderPhotoCharacter(false, true); }
+	void ResetPortraitFraming() { m_PortraitFramingReady = false; }
 protected:
-	void RenderPhotoCharacter(bool inventoryPreview = false);
+	void RenderPhotoCharacter(bool inventoryPreview = false, bool fitPortrait = false);
 	int SetPhotoPose(int iCurrentAni, int iMoveDir = 0);
 
 protected:
@@ -219,6 +221,10 @@ protected:
 	float m_fCurrentZoom;
 	BOOL m_bIsWebzenMail;
 	float m_fCurrentHeight;
+	bool m_PortraitFramingReady = false;
+	float m_PortraitCenterZ = 75.f;
+	float m_PortraitHeight = 0.f;
+	float m_PortraitRadius = 0.f;
 public:
 	void SetShowType(int Stype) { m_iShowType = Stype; }
 };

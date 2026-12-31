@@ -1,4 +1,4 @@
-Ôªø#include "stdafx.h"
+#include "stdafx.h"
 #include "TextClien.h"
 #include "NewUICustomMessageBox.h"
 #include "DSPlaySound.h"
@@ -1499,7 +1499,7 @@ void SEASON3B::CGemIntegrationUnityMsgBox::SetButtonInfo()
 	for (int k = 0; k < (int)COMGEM::eCOMTYPE_END; k++)
 	{
 		cButton.SetInfo(CNewUIMessageBoxMng::IMAGE_MSGBOX_BTN_EMPTY, x + 50.0f, y + (height + 10.0f) * k, MSGBOX_BTN_EMPTY_WIDTH + 20, height, CNewUIMessageBoxButton::MSGBOX_BTN_SIZE_EMPTY);
-		// 1808 "%d¬∞¬≥ √Å¬∂√á√ï(%d√Å¬® ¬º√í¬ø√§)"
+		// 1808 "%d∞≥ ¡∂«’(%d¡® º“ø‰)"
 		unicode::_sprintf(szTemp, GlobalText[1808], 10 * (k + 1), 500000 * (k + 1));
 		cButton.SetText(szTemp);
 		m_cMixButton.push_back(cButton);
@@ -2217,7 +2217,13 @@ bool SEASON3B::CSystemMenuMsgBox::Render()
 
 void SEASON3B::CSystemMenuMsgBox::RenderFrame()
 {
-	if (gmProtect->LookAndFeel == 0 || gmProtect->LookAndFeel == 4)
+	if (gmProtect->LookAndFeel == 4)
+	{
+		RenderImageF(BITMAP_LAF0_SYSTEM_MENU, GetPos().x, GetPos().y,
+			240.f, 270.f, 0.f, 0.f, 388.f, 498.f);
+		return;
+	}
+	if (gmProtect->LookAndFeel == 0)
 	{
 		RenderBitmap(BITMAP_LAF0_SYSTEM_MENU, GetPos().x, GetPos().y, 240.f, 270.f, 0.f, 0.f, 1.f, 1.f, true, true, 0.f);
 		return;
@@ -2250,7 +2256,67 @@ void SEASON3B::CSystemMenuMsgBox::RenderFrame()
 
 void SEASON3B::CSystemMenuMsgBox::RenderButtons()
 {
-	if (gmProtect->LookAndFeel == 0 || gmProtect->LookAndFeel == 4)
+	if (gmProtect->LookAndFeel == 4)
+	{
+		CNewUIMessageBoxButton* buttons[] = {
+			&m_BtnGameOver, &m_BtnChooseServer, &m_BtnChooseCharacter, &m_BtnOption, &m_BtnCancel
+		};
+		const char* labels[] = {
+			gTextClien.Select("Sair do jogo", "Exit game", "Salir del juego"),
+			gTextClien.Select("Selecionar servidor", "Select server", "Seleccionar servidor"),
+			gTextClien.Select("Trocar personagem", "Select character", "Cambiar personaje"),
+			gTextClien.Select("Op\xE7\xF5" "es", "Settings", "Opciones"),
+			gTextClien.Select("Voltar ao jogo", "Return to game", "Volver al juego")
+		};
+		const float x = GetPos().x;
+		const float y = GetPos().y;
+		struct MenuFonts
+		{
+			HFONT title = CreateFontA(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Arial Unicode MS");
+			HFONT label = CreateFontA(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Arial Unicode MS");
+
+			~MenuFonts()
+			{
+				if (title) DeleteObject(title);
+				if (label) DeleteObject(label);
+			}
+		};
+		static const MenuFonts fonts;
+		g_pRenderText->SetFont(fonts.title ? fonts.title : g_hFontBold);
+		g_pRenderText->SetBgColor(0);
+		g_pRenderText->SetTextColor(237, 224, 194, 255);
+		g_pRenderText->RenderText(x + 40, y + 17,
+			gTextClien.Select("Menu do jogo", "Game menu", "Men\xFA del juego"), 160, 0, RT3_SORT_CENTER);
+
+		for (int i = 0; i < 5; ++i)
+		{
+			const auto state = buttons[i]->GetEventState();
+			const int column = state == CNewUIMessageBoxButton::EVENT_BTN_DOWN ? 2 :
+				(state == CNewUIMessageBoxButton::EVENT_NONE ? 0 : 1);
+			const float bx = buttons[i]->GetPosX();
+			const float by = buttons[i]->GetPosY();
+			const float bw = buttons[i]->GetWidth();
+			const float bh = buttons[i]->GetHeight();
+			glColor4f(1.f, 1.f, 1.f, 1.f);
+			RenderImageF(BITMAP_LAF0_SYSTEM_MENU, bx, by, bw, bh, column * 120.f,
+				i == 0 ? 544.f : 500.f, 120.f, 44.f);
+			g_pRenderText->SetFont(fonts.label ? fonts.label : g_hFont);
+			g_pRenderText->SetTextColor(230, 235, 241, 255);
+			g_pRenderText->RenderText(bx, by, labels[i], bw, bh, RT3_SORT_CENTER);
+		}
+
+		const int closeX = m_BtnClose.GetPosX();
+		const int closeY = m_BtnClose.GetPosY();
+		g_pRenderText->SetFont(g_hFontBold);
+		g_pRenderText->SetTextColor(237, 224, 194, 255);
+		g_pRenderText->RenderText(closeX, closeY, "X", 20, 20, RT3_SORT_CENTER);
+		g_pRenderText->SetFont(g_hFont);
+		glColor4f(1.f, 1.f, 1.f, 1.f);
+		return;
+	}
+	if (gmProtect->LookAndFeel == 0)
 	{
 		CNewUIMessageBoxButton* buttons[5] = { &m_BtnGameOver, &m_BtnChooseServer, &m_BtnChooseCharacter, &m_BtnOption, &m_BtnCancel };
 		const unicode::t_char* labels[5] = { "SAIR DO JOGO", "SELECIONAR SERVIDOR", "TROCAR PERSONAGEM", "OPCOES", "CANCELAR" };
@@ -2307,7 +2373,7 @@ void SEASON3B::CSystemMenuMsgBox::SetButtonInfo()
 		width = 182.f;
 		height = 28.f;
 		x = GetPos().x + 29.f;
-		y = GetPos().y + 78.f;
+		y = GetPos().y + (gmProtect->LookAndFeel == 4 ? 64.f : 78.f);
 
 		m_BtnGameOver.SetInfo(0, x, y, width, height, CNewUIMessageBoxButton::MSGBOX_BTN_CUSTOM);
 		m_BtnGameOver.SetText(GlobalText[381]);
@@ -2470,7 +2536,7 @@ CALLBACK_RESULT SEASON3B::CSystemMenuMsgBox::ChooseCharacterBtnDown(class CNewUI
 	g_ErrorReport.Write("> Menu - Join with another character. ");
 	g_ErrorReport.WriteCurrentTime();
 
-	//  ¬∞√î√Ä√ì¬≥¬ª¬ø¬°¬º¬≠ ¬º¬≥√Å¬§√á√ë ¬µ¬•√Ä√å√Ö√ç √Ä√∫√Ä√•.
+	//  ∞‘¿”≥ªø°º≠ º≥¡§«— µ•¿Ã≈Õ ¿˙¿Â.
 	SaveOptions();
 	SaveMacro("Data\\Macro.txt");
 
@@ -2735,7 +2801,7 @@ bool SEASON3B::CChaosCastleResultMsgBox::Create(float fPriority)
 	AddCallbackFunc(SEASON3B::CChaosCastleResultMsgBox::LButtonUp, MSGBOX_EVENT_MOUSE_LBUTTON_UP);
 	AddCallbackFunc(SEASON3B::CChaosCastleResultMsgBox::OkBtnDown, MSGBOX_EVENT_USER_COMMON_OK);
 
-	x = (SCREEN_WIDTH / 2) - (MSGBOX_WIDTH / 2);
+	x = static_cast<int>((GetWindowsX - MSGBOX_WIDTH) * 0.5f);
 	y = 100;
 	width = MSGBOX_WIDTH;
 	height = MSGBOX_TOP_HEIGHT + (MIDDLE_COUNT * MSGBOX_MIDDLE_HEIGHT) + MSGBOX_BOTTOM_HEIGHT;
@@ -4295,7 +4361,7 @@ void CCherryBlossomMsgBox::SetButtonInfo()
 	x = GetPos().x + msgboxhalfwidth - btnhalfwidth;
 	y = GetPos().y + GetSize().cy - (MSGBOX_BTN_EMPTY_HEIGHT + MSGBOX_BTN_BOTTOM_BLANK);
 	m_BtnExit.SetInfo(CNewUIMessageBoxMng::IMAGE_MSGBOX_BTN_EMPTY_SMALL, x, y, width, height, CNewUIMessageBoxButton::MSGBOX_BTN_SIZE_EMPTY_SMALL);
-	// 1002 "¬¥√ù¬±√¢"
+	// 1002 "¥›±‚"
 	m_BtnExit.SetText(GlobalText[1002]);
 }
 
@@ -5787,11 +5853,11 @@ void SEASON3B::CLuckyTradeMenuMsgBox::SetButtonInfo()
 	x = GetPos().x + msgboxhalfwidth - btnhalfwidth;
 	y = GetPos().y + 85;
 	m_BtnTrade.SetInfo(CNewUIMessageBoxMng::IMAGE_MSGBOX_BTN_EMPTY, x, y, width, height, CNewUIMessageBoxButton::MSGBOX_BTN_SIZE_EMPTY);
-	m_BtnTrade.SetText("¬∑¬∞√Ö¬∞¬æ√Ü√Ä√å√Ö√õ ¬±¬≥√à¬Ø");	// "GlobalText"
+	m_BtnTrade.SetText("∑∞≈∞æ∆¿Ã≈€ ±≥»Ø");	// "GlobalText"
 
 	y = GetPos().y + 120;
 	m_BtnRefinery.SetInfo(CNewUIMessageBoxMng::IMAGE_MSGBOX_BTN_EMPTY, x, y, width, height, CNewUIMessageBoxButton::MSGBOX_BTN_SIZE_EMPTY);
-	m_BtnRefinery.SetText("¬∑¬∞√Ö¬∞¬æ√Ü√Ä√å√Ö√õ √Å¬¶¬∑√É");	// "GlobalText"
+	m_BtnRefinery.SetText("∑∞≈∞æ∆¿Ã≈€ ¡¶∑√");	// "GlobalText"
 
 	width = MSGBOX_BTN_EMPTY_SMALL_WIDTH;
 	btnhalfwidth = width / 2.f;
@@ -5815,12 +5881,12 @@ void SEASON3B::CLuckyTradeMenuMsgBox::RenderTexts()
 	g_pRenderText->SetBgColor(0, 0, 0, 0);
 	g_pRenderText->SetTextColor(255, 255, 255, 255);
 	g_pRenderText->SetFont(g_hFontBold);
-	sprintf(szText, "¬∑¬∞√Ö¬∞¬æ√Ü√Ä√å√Ö√õ ¬±¬≥√à¬ØNPC");	// "LuckyItem Trade NPC"
+	sprintf(szText, "∑∞≈∞æ∆¿Ã≈€ ±≥»ØNPC");	// "LuckyItem Trade NPC"
 	g_pRenderText->RenderText(fPos_x, fPos_y, szText, MSGBOX_WIDTH - 20.0f, 0, RT3_SORT_CENTER);
 
 	fPos_y += 15;
 	g_pRenderText->SetFont(g_hFont);
-	sprintf(szText, "¬∑¬∞√Ö¬∞¬æ√Ü√Ä√å√Ö√õ√Ä¬∏¬∑√é ¬±¬≥√à¬Ø√á√è¬∞√Ö¬≥¬™ √Å¬¶¬∑√É√á√í ¬º√∂ √Ä√ñ¬Ω√Ä¬¥√è¬¥.");
+	sprintf(szText, "∑∞≈∞æ∆¿Ã≈€¿∏∑Œ ±≥»Ø«œ∞≈≥™ ¡¶∑√«“ ºˆ ¿÷Ω¿¥œ¥.");
 	g_pRenderText->RenderText(fPos_x, fPos_y + 1 * 18, szText, MSGBOX_WIDTH - 20.0f, 0, RT3_SORT_CENTER);
 }
 
@@ -6376,7 +6442,7 @@ void SEASON3B::CElpisMsgBox::RenderTexts()
 	g_pRenderText->RenderText(fPos_x, fPos_y + 0 * 18, szText, MSGBOX_WIDTH - 20.0f, 0, RT3_SORT_CENTER);
 
 	fPos_y += 15;
-	g_pRenderText->SetTextColor(220, 183, 131, 255);	// √à¬≤¬±√ù¬ª√∂
+	g_pRenderText->SetTextColor(220, 183, 131, 255);	// »≤±›ªˆ
 
 	switch (m_iMessageType)
 	{
@@ -6806,7 +6872,7 @@ void SEASON3B::CResetCharacterPointMsgBox::SetButtonInfo()
 	x = GetPos().x + msgboxhalfwidth - btnhalfwidth;
 	y = GetPos().y + 105;
 	m_ResetCharacterPointBtn.SetInfo(CNewUIMessageBoxMng::IMAGE_MSGBOX_BTN_EMPTY, x, y, width, height, CNewUIMessageBoxButton::MSGBOX_BTN_SIZE_EMPTY);
-	m_ResetCharacterPointBtn.SetText(GlobalText[1884]); // "¬Ω¬∫√Ö√à √É√ä¬±√¢√à¬≠"
+	m_ResetCharacterPointBtn.SetText(GlobalText[1884]); // "Ω∫≈» √ ±‚»≠"
 
 
 	width = MSGBOX_BTN_EMPTY_SMALL_WIDTH;
@@ -7486,19 +7552,19 @@ bool SEASON3B::CAddPointsReceiptMsgBoxLayout::SetLayout()
 	switch (InputIndex)
 	{
 	case 0:
-		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[166]); // Th√™m /ƒëi·ªÉm /S·ª©c m·∫°nh
+		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[166]); // ThÍm /di?m /S?c m?nh
 		break;
 	case 1:
-		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[167]); // Th√™m /ƒëi·ªÉm /Nhanh nh·∫πn
+		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[167]); // ThÍm /di?m /Nhanh nh?n
 		break;
 	case 2:
-		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[169]); // Th√™m /ƒëi·ªÉm /Th·ªÉ l·ª±c
+		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[169]); // ThÍm /di?m /Th? l?c
 		break;
 	case 3:
-		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[168]); // Th√™m /ƒëi·ªÉm /NƒÉng l∆∞·ª£ng
+		sprintf_s(strText, "%s %s %s", GlobalText[3505], GlobalText[682], GlobalText[168]); // ThÍm /di?m /Nang lu?ng
 		break;
 	case 4:
-		sprintf_s(strText, "%s %s %s", GlobalText[3505],GlobalText[682],GlobalText[1900]); // Th√™m /ƒëi·ªÉm /M·ªánh L·ªánh
+		sprintf_s(strText, "%s %s %s", GlobalText[3505],GlobalText[682],GlobalText[1900]); // ThÍm /di?m /M?nh L?nh
 		break;
 	}
 

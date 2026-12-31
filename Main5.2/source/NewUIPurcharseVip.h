@@ -18,6 +18,12 @@ namespace SEASON3B
 		CNewUIManager* m_pNewUIMng;
 		POINT m_Pos;
 		size_t targetIndex;
+		size_t m_Duration;
+		size_t m_PlanPage = 0;
+		std::vector<int> m_Durations;
+		std::vector<int> m_Plans;
+		struct PlanRates { int zen; int reset; int chaos10; };
+		PlanRates m_PlanRates[4] = {};
 		std::vector<TEMPLATE_MEMBERSHIP> shopList;
 	public:
 		CNewUIPurcharseVip();
@@ -35,13 +41,10 @@ namespace SEASON3B
 		float GetLayerDepth(); //. 10.5f
 		void OpenningProcess();
 		void ClosingProcess();
-		int GetLevelPurcharse();
-		void RenderButton(float x, float y, float width, float height);
-		static CALLBACK_RESULT ButtonOK(class CNewUIMessageBoxBase* pOwner, const leaf::xstreambuf& xParam);
+
+
 	private:
-		bool Checktarget();
-		void RenderFrame();
-		void RenderTexte();
-		void RenderButtons();
+		size_t FindOffer(size_t column) const;
+		bool CanPurchase(size_t index) const;
 	};
 }

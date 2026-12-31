@@ -436,6 +436,8 @@ void SEASON3B::CNewUICommandWindow::EventOrderWindows(double WindowsX, double Wi
 	this->SetPos((int)RenderFrameX, (int)RenderFrameY);
 }
 
+extern int PickCommandPlayer();
+
 void SEASON3B::CNewUICommandWindow::RunCommand()
 {
 	if (MouseLButtonPush && m_iCurMouseCursor != CURSOR_IDSELECT)
@@ -450,9 +452,22 @@ void SEASON3B::CNewUICommandWindow::RunCommand()
 	m_bSelectedChar = false;
 	m_bCanCommand = false;
 
-	if (SelectedCharacter >= 0)
+	int targetSlot = SelectedCharacter;
+	// UI update precedes the scene selection pass. Refresh the ray on the click.
+	if (MouseRButtonPush && !(g_pPartyListWindow && g_pPartyListWindow->GetSelectedCharacter() != -1))
 	{
-		pSelectedCha = gmCharacters->GetCharacter(SelectedCharacter);
+		targetSlot = -1;
+		if (m_iCurMouseCursor == CURSOR_IDSELECT &&
+			!CheckMouseIn(m_Pos.x, m_Pos.y, COMMAND_WINDOW_WIDTH, COMMAND_WINDOW_HEIGHT))
+		{
+			CreateScreenVector(MouseX, MouseY, MouseTarget);
+			targetSlot = PickCommandPlayer();
+		}
+	}
+
+	if (targetSlot >= 0)
+	{
+		pSelectedCha = gmCharacters->GetCharacter(targetSlot);
 		m_bSelectedChar = true;
 		if (pSelectedCha != NULL)
 		{
@@ -462,7 +477,7 @@ void SEASON3B::CNewUICommandWindow::RunCommand()
 			{
 				if ((pSelectedCha->Object.SubType != MODEL_XMAS_EVENT_CHA_DEER) && (pSelectedCha->Object.SubType != MODEL_XMAS_EVENT_CHA_SNOWMAN) && (pSelectedCha->Object.SubType != MODEL_XMAS_EVENT_CHA_SSANTA))
 				{
-					Selectindex = SelectedCharacter;
+					Selectindex = targetSlot;
 					m_bCanCommand = true;
 				}
 			}
